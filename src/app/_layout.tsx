@@ -1,18 +1,113 @@
-import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router';
+import { useFonts } from 'expo-font';
+import { Stack, useRouter, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
-import { useColorScheme } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
+import { useEffect, useRef } from 'react';
+import { View } from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 
-import { AnimatedSplashOverlay } from '@/components/animated-icon';
-import AppTabs from '@/components/app-tabs';
+import {
+  Figtree_400Regular,
+  Figtree_500Medium,
+  Figtree_600SemiBold,
+  Figtree_700Bold,
+} from '@expo-google-fonts/figtree';
+import {
+  Fraunces_600SemiBold,
+  Fraunces_700Bold,
+} from '@expo-google-fonts/fraunces';
+import {
+  PlusJakartaSans_600SemiBold,
+  PlusJakartaSans_700Bold,
+} from '@expo-google-fonts/plus-jakarta-sans';
+
+import { ToastProvider } from '@/components/common/Toast';
+import { IncomingSosOverlay } from '@/components/sos/IncomingSosOverlay';
+import { SosSheetModal } from '@/components/sos/SosSheetModal';
+import { AppTourOverlay } from '@/components/tour/AppTourOverlay';
+import { AuthProvider, useAuth } from '@/context/AuthContext';
+import { HealthChatProvider } from '@/context/HealthChatContext';
+import { SosProvider } from '@/context/SosContext';
+import { MeasurableViewRef, TourProvider } from '@/context/TourContext';
+import { UploadsProvider } from '@/context/UploadsContext';
 
 SplashScreen.preventAutoHideAsync();
 
-export default function TabLayout() {
-  const colorScheme = useColorScheme();
+function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
+  const { isAuthenticated, isLoading } = useAuth();
+  const segments = useSegments();
+  const router = useRouter();
+  const tourRootRef = useRef<MeasurableViewRef>(null);
+
+  useEffect(() => {
+    if (!fontsReady) return;
+    SplashScreen.hideAsync().catch(() => {});
+  }, [fontsReady]);
+
+  useEffect(() => {
+    if (isLoading) return;
+
+    const inAuthGroup = (segments as string[])[0] === '(auth)';
+
+    if (!isAuthenticated && !inAuthGroup) {
+      router.replace('/(auth)/signin' as any);
+    } else if (isAuthenticated && inAuthGroup) {
+      router.replace('/' as any);
+    }
+  }, [isAuthenticated, isLoading, segments, router]);
+
   return (
-    <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
-      <AnimatedSplashOverlay />
-      <AppTabs />
-    </ThemeProvider>
+    <View ref={tourRootRef} collapsable={false} style={{ flex: 1 }}>
+      <Stack
+        screenOptions={{
+          headerShown: false,
+          animation: 'fade',
+          contentStyle: { backgroundColor: '#f7f3ed' },
+        }}>
+        <Stack.Screen name="(auth)" options={{ headerShown: false }} />
+        <Stack.Screen name="(app)" options={{ headerShown: false }} />
+      </Stack>
+      <AppTourOverlay rootRef={tourRootRef} />
+      <SosSheetModal />
+      <IncomingSosOverlay />
+    </View>
+  );
+}
+
+export default function RootLayout() {
+  const [fontsLoaded, fontError] = useFonts({
+    Figtree_400Regular,
+    Figtree_500Medium,
+    Figtree_600SemiBold,
+    Figtree_700Bold,
+    Fraunces_600SemiBold,
+    Fraunces_700Bold,
+    PlusJakartaSans_600SemiBold,
+    PlusJakartaSans_700Bold,
+  });
+
+  const fontsReady = fontsLoaded || Boolean(fontError);
+
+  if (!fontsReady) {
+    return null;
+  }
+
+  return (
+    <SafeAreaProvider>
+      <StatusBar style="dark" />
+      <AuthProvider>
+        <HealthChatProvider>
+          <UploadsProvider>
+            <SosProvider>
+              <TourProvider>
+                <ToastProvider>
+                  <RootNavigator fontsReady={fontsReady} />
+                </ToastProvider>
+              </TourProvider>
+            </SosProvider>
+          </UploadsProvider>
+        </HealthChatProvider>
+      </AuthProvider>
+    </SafeAreaProvider>
   );
 }
