@@ -7,7 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Platform, StyleSheet, Text, View } from 'react-native';
+import { Platform, StatusBar, StyleSheet, Text, View } from 'react-native';
 import Animated, { FadeInUp, FadeOutUp } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Colors, Fonts, Radii, Shadows } from '@/constants/theme';
@@ -36,6 +36,12 @@ function ToastBanner({ message, top }: { message: string; top: number }) {
       </View>
     </Animated.View>
   );
+}
+
+function getToastTopOffset(insetTop: number) {
+  const androidStatusHeight =
+    Platform.OS === 'android' ? (StatusBar.currentHeight ?? 28) : 0;
+  return Math.max(insetTop, androidStatusHeight) + 14;
 }
 
 export function ToastProvider({ children }: { children: ReactNode }) {
@@ -67,7 +73,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       value={{ showToast, toastMessage, registerModalHost }}>
       {children}
       {modalHostCount === 0 && toastMessage ? (
-        <ToastBanner message={toastMessage} top={insets.top + 16} />
+        <ToastBanner message={toastMessage} top={getToastTopOffset(insets.top)} />
       ) : null}
     </ToastContext.Provider>
   );
@@ -79,7 +85,6 @@ export function ToastProvider({ children }: { children: ReactNode }) {
  */
 export function ModalToastHost({
   active = true,
-  translucentStatusBar = false,
 }: {
   active?: boolean;
   translucentStatusBar?: boolean;
@@ -97,12 +102,7 @@ export function ModalToastHost({
 
   if (!active || !toastMessage) return null;
 
-  const topOffset =
-    Platform.OS === 'android' && !translucentStatusBar
-      ? 16
-      : insets.top + 16;
-
-  return <ToastBanner message={toastMessage} top={topOffset} />;
+  return <ToastBanner message={toastMessage} top={getToastTopOffset(insets.top)} />;
 }
 
 export function useToast() {

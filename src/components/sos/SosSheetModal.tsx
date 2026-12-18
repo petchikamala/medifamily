@@ -50,6 +50,7 @@ export function SosSheetModal() {
       visible={sosSheetVisible}
       animationType="slide"
       transparent
+      statusBarTranslucent
       onRequestClose={closeSosSheet}>
       {sosSheetVisible ? <SosSheetContent key={sheetKey} /> : null}
     </Modal>

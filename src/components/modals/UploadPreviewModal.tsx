@@ -44,6 +44,7 @@ export function UploadPreviewModal({
       visible={Boolean(upload)}
       animationType="fade"
       transparent
+      statusBarTranslucent
       onRequestClose={onClose}>
       {upload ? (
         <UploadPreviewContent

@@ -75,6 +75,7 @@ export function AddMemberModal({
       visible={visible}
       animationType="slide"
       transparent
+      statusBarTranslucent
       onRequestClose={onClose}>
       {visible ? (
         <MemberSheetContent
