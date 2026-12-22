@@ -14,10 +14,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BackIcon, LockIcon } from '@/components/common/SvgIcons';
 import { Colors, Fonts, Radii, Shadows } from '@/constants/theme';
 import { useToast } from '@/components/common/Toast';
+import { useAuth } from '@/context/AuthContext';
 
 export default function ResetPasswordScreen() {
   const insets = useSafeAreaInsets();
   const params = useLocalSearchParams<{ sentEmail?: string }>();
+  const { updatePassword, cancelPasswordRecovery } = useAuth();
   const { showToast } = useToast();
 
   const [newPassword, setNewPassword] = useState('');
@@ -25,6 +27,7 @@ export default function ResetPasswordScreen() {
   const [showNew, setShowNew] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const calculateStrength = (p: string): number => {
     let s = 0;
@@ -36,7 +39,8 @@ export default function ResetPasswordScreen() {
 
   const strength = calculateStrength(newPassword);
 
-  const handleReset = () => {
+  const handleReset = async () => {
+    if (isSubmitting) return;
     if (newPassword.length < 8) {
       setErrorMsg('Use at least 8 characters with letters and numbers.');
       return;
@@ -51,7 +55,22 @@ export default function ResetPasswordScreen() {
     }
 
     setErrorMsg('');
+    setIsSubmitting(true);
+    const { error } = await updatePassword(newPassword);
+    setIsSubmitting(false);
+
+    if (error) {
+      setErrorMsg(error);
+      showToast(error);
+      return;
+    }
+
     showToast('Password updated! Please sign in with your new password.');
+    router.replace('/(auth)/signin' as any);
+  };
+
+  const handleCancelToSignIn = async () => {
+    await cancelPasswordRecovery();
     router.replace('/(auth)/signin' as any);
   };
 
@@ -69,7 +88,7 @@ export default function ResetPasswordScreen() {
         <View style={styles.header}>
           <TouchableOpacity
             style={styles.backButton}
-            onPress={() => router.back()}
+            onPress={handleCancelToSignIn}
             accessibilityRole="button"
             accessibilityLabel="Back">
             <BackIcon size={20} color="#ffffff" />
@@ -170,15 +189,18 @@ export default function ResetPasswordScreen() {
           </View>
 
           <TouchableOpacity
-            style={styles.primaryButton}
+            style={[styles.primaryButton, isSubmitting && { opacity: 0.65 }]}
             onPress={handleReset}
+            disabled={isSubmitting}
             activeOpacity={0.85}>
-            <Text style={styles.primaryButtonText}>Reset password</Text>
+            <Text style={styles.primaryButtonText}>
+              {isSubmitting ? 'Updating...' : 'Reset password'}
+            </Text>
           </TouchableOpacity>
 
           <View style={styles.switchRow}>
             <Text style={styles.switchText}>Changed your mind? </Text>
-            <TouchableOpacity onPress={() => router.replace('/(auth)/signin' as any)}>
+            <TouchableOpacity onPress={handleCancelToSignIn}>
               <Text style={styles.switchLink}>Back to sign in</Text>
             </TouchableOpacity>
           </View>

@@ -22,6 +22,10 @@ import {
   GoogleLogo,
 } from '@/components/common/SvgIcons';
 import { AuthHeader } from '@/components/auth/AuthHeader';
+import {
+  AuthBannerTone,
+  AuthStatusBanner,
+} from '@/components/auth/AuthStatusBanner';
 import { Colors, Fonts, Radii, Shadows } from '@/constants/theme';
 import { useToast } from '@/components/common/Toast';
 import { getSafeBottomPadding } from '@/hooks/useKeyboardLift';
@@ -33,7 +37,7 @@ import {
 
 export default function SignUpScreen() {
   const insets = useSafeAreaInsets();
-  const { signUp } = useAuth();
+  const { signUp, signInWithGoogle } = useAuth();
   const { updatePrimaryMemberVitals } = useHealthChat();
   const { showToast } = useToast();
 
@@ -55,6 +59,13 @@ export default function SignUpScreen() {
   const [emailTouched, setEmailTouched] = useState(false);
   const [passwordTouched, setPasswordTouched] = useState(false);
   const [keyboardExtraPadding, setKeyboardExtraPadding] = useState(0);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [authBanner, setAuthBanner] = useState<{
+    tone: AuthBannerTone;
+    title: string;
+    message: string;
+    showSignInAction?: boolean;
+  } | null>(null);
 
   useEffect(() => {
     const showEvent =
@@ -123,12 +134,31 @@ export default function SignUpScreen() {
     setEmailError(nextEmailErr);
     setPasswordError(nextPasswordErr);
 
-    if (nextNameErr || nextEmailErr || nextPasswordErr) {
+    if (nextNameErr || nextEmailErr || nextPasswordErr || isSubmitting) {
       return;
     }
 
     Keyboard.dismiss();
-    await signUp(cleanName, cleanEmail);
+    setAuthBanner(null);
+    setIsSubmitting(true);
+    const result = await signUp(cleanName, cleanEmail, password);
+    setIsSubmitting(false);
+
+    if (result.error) {
+      setAuthBanner({
+        tone: result.rateLimited ? 'warning' : 'error',
+        title: result.rateLimited
+          ? 'Email Rate Limit Reached'
+          : result.userAlreadyExists
+            ? 'Account Already Exists'
+            : 'Could Not Create Account',
+        message: result.error,
+        showSignInAction: Boolean(result.userAlreadyExists),
+      });
+      showToast(result.error);
+      return;
+    }
+
     await updatePrimaryMemberVitals({
       n: cleanName.split(' ')[0] || 'Me',
       photo: undefined,
@@ -138,13 +168,42 @@ export default function SignUpScreen() {
       bloodGroup: '',
       existingDiseases: '',
     });
+
+    if (result.needsEmailConfirmation) {
+      showToast('Check your email to confirm your account.');
+      router.replace({
+        pathname: '/(auth)/signin',
+        params: { pendingEmail: cleanEmail, confirmSent: '1' },
+      } as any);
+      return;
+    }
+
     showToast(`Account created! Welcome to Medi Family, ${cleanName}.`);
     router.replace('/');
   };
 
   const handleGoogleSignUp = async () => {
+    if (isSubmitting) return;
     Keyboard.dismiss();
-    showToast('Please enter your name, email, and password above to create an account');
+    setAuthBanner(null);
+    setIsSubmitting(true);
+    const { error, cancelled } = await signInWithGoogle();
+    setIsSubmitting(false);
+
+    if (error) {
+      setAuthBanner({
+        tone: 'error',
+        title: 'Google Sign-Up Failed',
+        message: error,
+      });
+      showToast(error);
+      return;
+    }
+
+    if (!cancelled) {
+      showToast('Signed in with Google!');
+      router.replace('/');
+    }
   };
 
   const baseBottomPadding = getSafeBottomPadding(insets.bottom);
@@ -248,6 +307,7 @@ export default function SignUpScreen() {
                   onSubmitEditing={() => passwordInputRef.current?.focus()}
                   onChangeText={t => {
                     setEmail(t);
+                    if (authBanner) setAuthBanner(null);
                     if (emailTouched || emailError) {
                       setEmailError(validateEmail(t));
                     }
@@ -335,12 +395,40 @@ export default function SignUpScreen() {
               )}
             </View>
 
+            {Boolean(authBanner) && authBanner && (
+              <AuthStatusBanner
+                tone={authBanner.tone}
+                title={authBanner.title}
+                message={authBanner.message}
+                actionLabel={
+                  authBanner.showSignInAction ? 'Go to Sign In' : undefined
+                }
+                onAction={
+                  authBanner.showSignInAction
+                    ? () =>
+                        router.replace({
+                          pathname: '/(auth)/signin',
+                          params: email.trim()
+                            ? { pendingEmail: email.trim() }
+                            : undefined,
+                        } as any)
+                    : undefined
+                }
+              />
+            )}
+
             {/* Sign Up Primary Button */}
             <TouchableOpacity
-              style={styles.primaryButton}
+              style={[
+                styles.primaryButton,
+                isSubmitting && { opacity: 0.65 },
+              ]}
               onPress={handleSignUp}
+              disabled={isSubmitting}
               activeOpacity={0.85}>
-              <Text style={styles.primaryButtonText}>Sign Up</Text>
+              <Text style={styles.primaryButtonText}>
+                {isSubmitting ? 'Creating account...' : 'Sign Up'}
+              </Text>
             </TouchableOpacity>
 
             {/* Divider */}
@@ -352,8 +440,12 @@ export default function SignUpScreen() {
 
             {/* Google Button */}
             <TouchableOpacity
-              style={styles.googleButton}
+              style={[
+                styles.googleButton,
+                isSubmitting && { opacity: 0.65 },
+              ]}
               onPress={handleGoogleSignUp}
+              disabled={isSubmitting}
               activeOpacity={0.8}>
               <GoogleLogo size={19} />
               <Text style={styles.googleButtonText}>Sign up with Google</Text>

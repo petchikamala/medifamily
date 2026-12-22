@@ -34,7 +34,7 @@ import { UploadsProvider } from '@/context/UploadsContext';
 SplashScreen.preventAutoHideAsync();
 
 function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
-  const { isAuthenticated, isLoading } = useAuth();
+  const { isAuthenticated, isLoading, isPasswordRecovery } = useAuth();
   const segments = useSegments();
   const router = useRouter();
   const tourRootRef = useRef<MeasurableViewRef>(null);
@@ -47,14 +47,23 @@ function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
   useEffect(() => {
     if (isLoading) return;
 
-    const inAuthGroup = (segments as string[])[0] === '(auth)';
+    const segList = segments as string[];
+    const inAuthGroup = segList[0] === '(auth)';
+    const onResetScreen = inAuthGroup && segList[1] === 'reset';
+
+    if (isPasswordRecovery) {
+      if (!onResetScreen) {
+        router.replace('/(auth)/reset' as any);
+      }
+      return;
+    }
 
     if (!isAuthenticated && !inAuthGroup) {
       router.replace('/(auth)/signin' as any);
     } else if (isAuthenticated && inAuthGroup) {
       router.replace('/' as any);
     }
-  }, [isAuthenticated, isLoading, segments, router]);
+  }, [isAuthenticated, isLoading, isPasswordRecovery, segments, router]);
 
   return (
     <View ref={tourRootRef} collapsable={false} style={{ flex: 1 }}>

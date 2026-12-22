@@ -13,8 +13,13 @@ import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MailIcon } from '@/components/common/SvgIcons';
 import { AuthHeader } from '@/components/auth/AuthHeader';
+import {
+  AuthBannerTone,
+  AuthStatusBanner,
+} from '@/components/auth/AuthStatusBanner';
 import { Colors, Fonts, Radii, Shadows } from '@/constants/theme';
 import { useToast } from '@/components/common/Toast';
+import { useAuth } from '@/context/AuthContext';
 import { validateEmail } from '@/utils/authValidation';
 import {
   getSafeBottomPadding,
@@ -23,34 +28,59 @@ import {
 
 export default function ForgotPasswordScreen() {
   const insets = useSafeAreaInsets();
+  const { sendPasswordReset } = useAuth();
   const { showToast } = useToast();
 
   const [email, setEmail] = useState('');
   const [emailError, setEmailError] = useState('');
   const [emailTouched, setEmailTouched] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [authBanner, setAuthBanner] = useState<{
+    tone: AuthBannerTone;
+    title: string;
+    message: string;
+  } | null>(null);
 
   const { keyboardLift, handleRootLayout, handleSheetLayout } = useKeyboardLift(
     { topSafeOffset: insets.top + 8 }
   );
   const baseBottomPadding = getSafeBottomPadding(insets.bottom);
 
-  const handleSendReset = () => {
+  const handleSendReset = async () => {
     const cleanEmail = email.trim();
     const nextEmailErr = validateEmail(cleanEmail);
 
     setEmailTouched(true);
     setEmailError(nextEmailErr);
 
-    if (nextEmailErr) {
+    if (nextEmailErr || isSubmitting) {
       return;
     }
 
     Keyboard.dismiss();
-    showToast(`Reset link generated for ${cleanEmail}!`);
-    router.push({
-      pathname: '/(auth)/reset' as any,
-      params: { sentEmail: cleanEmail },
+    setAuthBanner(null);
+    setIsSubmitting(true);
+    const result = await sendPasswordReset(cleanEmail);
+    setIsSubmitting(false);
+
+    if (result.error) {
+      setAuthBanner({
+        tone: result.rateLimited ? 'warning' : 'error',
+        title: result.rateLimited ? 'Email Rate Limit Reached' : 'Reset Failed',
+        message: result.error,
+      });
+      showToast(result.error);
+      return;
+    }
+
+    setAuthBanner({
+      tone: 'success',
+      title: 'Reset Link Dispatched',
+      message: `Check ${cleanEmail} (including Spam) and open the Reset Password link on this device.`,
     });
+    showToast(
+      `Reset link sent to ${cleanEmail}! Open the email link on this device.`
+    );
   };
 
   return (
@@ -105,6 +135,7 @@ export default function ForgotPasswordScreen() {
                 onSubmitEditing={handleSendReset}
                 onChangeText={t => {
                   setEmail(t);
+                  if (authBanner) setAuthBanner(null);
                   if (emailTouched || emailError) {
                     setEmailError(validateEmail(t));
                   }
@@ -120,16 +151,35 @@ export default function ForgotPasswordScreen() {
             )}
           </View>
 
+          {Boolean(authBanner) && authBanner && (
+            <AuthStatusBanner
+              tone={authBanner.tone}
+              title={authBanner.title}
+              message={authBanner.message}
+            />
+          )}
+
           <TouchableOpacity
-            style={styles.primaryButton}
+            style={[styles.primaryButton, isSubmitting && { opacity: 0.65 }]}
             onPress={handleSendReset}
+            disabled={isSubmitting}
             activeOpacity={0.85}>
-            <Text style={styles.primaryButtonText}>Send reset link</Text>
+            <Text style={styles.primaryButtonText}>
+              {isSubmitting ? 'Sending...' : 'Send reset link'}
+            </Text>
           </TouchableOpacity>
 
           <View style={styles.switchRow}>
             <Text style={styles.switchText}>Remembered it? </Text>
-            <TouchableOpacity onPress={() => router.push('/(auth)/signin' as any)}>
+            {Boolean(authBanner) && authBanner && (
+            <AuthStatusBanner
+              tone={authBanner.tone}
+              title={authBanner.title}
+              message={authBanner.message}
+            />
+          )}
+
+          <TouchableOpacity onPress={() => router.push('/(auth)/signin' as any)}>
               <Text style={styles.switchLink}>Sign in</Text>
             </TouchableOpacity>
           </View>

@@ -1,5 +1,9 @@
 import { AuthHeader } from '@/components/auth/AuthHeader';
 import {
+  AuthBannerTone,
+  AuthStatusBanner,
+} from '@/components/auth/AuthStatusBanner';
+import {
   GoogleLogo,
   LockIcon,
   MailIcon,
@@ -7,50 +11,256 @@ import {
 import { useToast } from '@/components/common/Toast';
 import { Colors, Fonts, Radii, Shadows } from '@/constants/theme';
 import { useAuth } from '@/context/AuthContext';
-import {
-  getSafeBottomPadding,
-  useKeyboardLift,
-} from '@/hooks/useKeyboardLift';
+import { getSafeBottomPadding } from '@/hooks/useKeyboardLift';
 import { validateEmail, validatePassword } from '@/utils/authValidation';
-import { router } from 'expo-router';
-import React, { useRef, useState } from 'react';
+import { router, useLocalSearchParams } from 'expo-router';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Animated,
+  Dimensions,
   Keyboard,
+  LayoutChangeEvent,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
-  TouchableWithoutFeedback,
   useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function SignInScreen() {
+  const { pendingEmail, confirmSent } = useLocalSearchParams<{
+    pendingEmail?: string;
+    confirmSent?: string;
+  }>();
+  const initialEmail = typeof pendingEmail === 'string' ? pendingEmail : '';
+  const initialConfirmSent = confirmSent === '1';
+
+  return (
+    <SignInContent
+      key={`${initialEmail}_${initialConfirmSent ? '1' : '0'}`}
+      initialEmail={initialEmail}
+      initialConfirmSent={initialConfirmSent}
+    />
+  );
+}
+
+function SignInContent({
+  initialEmail,
+  initialConfirmSent,
+}: {
+  initialEmail: string;
+  initialConfirmSent: boolean;
+}) {
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
-  const { signIn } = useAuth();
+  const { signIn, signInWithGoogle, resendConfirmationEmail } = useAuth();
   const { showToast } = useToast();
 
   const passwordInputRef = useRef<React.ElementRef<typeof TextInput>>(null);
-  const sheetScrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const scrollViewRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const initialHeightRef = useRef(0);
+  const currentHeightRef = useRef(0);
+  const sheetTopRef = useRef(0);
+  const emailGroupLayoutRef = useRef({ y: 0, height: 74 });
+  const passwordGroupLayoutRef = useRef({ y: 86, height: 74 });
+  const focusedFieldRef = useRef<'email' | 'password' | null>(null);
+  const lastKbMetricsRef = useRef<{ height: number; screenY: number } | null>(
+    null
+  );
 
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [emailError, setEmailError] = useState('');
   const [passwordError, setPasswordError] = useState('');
   const [emailTouched, setEmailTouched] = useState(false);
   const [passwordTouched, setPasswordTouched] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isResending, setIsResending] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [keyboardPadding, setKeyboardPadding] = useState(0);
+  const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
+  const [authBanner, setAuthBanner] = useState<{
+    tone: AuthBannerTone;
+    title: string;
+    message: string;
+    resendTargetEmail?: string;
+  } | null>(() => {
+    if (initialConfirmSent && initialEmail) {
+      return {
+        tone: 'info',
+        title: 'Confirm Your Email',
+        message: `Confirmation link sent to ${initialEmail}. Open it in your inbox before signing in (also check Spam).`,
+        resendTargetEmail: initialEmail,
+      };
+    }
+    return null;
+  });
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setResendCooldown(prev => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [resendCooldown]);
 
   const isSmallScreen = windowHeight < 700;
-  const { keyboardLift, isKeyboardOpen, handleRootLayout, handleSheetLayout } =
-    useKeyboardLift({ topSafeOffset: insets.top + 8 });
-
   const baseBottomPadding = getSafeBottomPadding(insets.bottom, isSmallScreen);
-  const sheetMaxHeight = windowHeight - insets.top - 8;
+
+  const computeKeyboardPadding = useCallback(
+    (kbHeight: number, kbScreenY: number, rootHeight: number) => {
+      if (kbHeight <= 0) return 0;
+
+      const shrankBy = Math.max(0, initialHeightRef.current - rootHeight);
+      const baseLift = Math.max(0, kbHeight - shrankBy);
+
+      if (Platform.OS !== 'android') {
+        return baseLift;
+      }
+
+      const screenH = Dimensions.get('screen').height;
+      const kbBottom = kbScreenY + kbHeight;
+      const windowBottomGap =
+        kbScreenY > 0 && screenH > kbBottom ? screenH - kbBottom : 0;
+
+      let missingNavGap = 0;
+      if (shrankBy < 24) {
+        if (windowBottomGap > 4) {
+          missingNavGap = Math.max(
+            insets.bottom,
+            Math.min(windowBottomGap, 72)
+          );
+        } else if (kbScreenY <= 0) {
+          missingNavGap = insets.bottom;
+        }
+      }
+
+      return baseLift + missingNavGap;
+    },
+    [insets.bottom]
+  );
+
+  const scrollFocusedFieldIntoView = useCallback(
+    (field: 'email' | 'password', kbPad: number) => {
+      const rootH = currentHeightRef.current || windowHeight;
+      const visibleBottom = rootH - kbPad;
+      const fieldLayout =
+        field === 'email'
+          ? emailGroupLayoutRef.current
+          : passwordGroupLayoutRef.current;
+      const fieldTop = sheetTopRef.current + fieldLayout.y;
+      const fieldBottom = fieldTop + fieldLayout.height;
+
+      // Keep the focused field comfortably above the keyboard without ever pushing it above insets.top
+      const desiredMarginBelow = field === 'email' ? 40 : 28;
+      const minScrollToClearKb = Math.max(
+        0,
+        fieldBottom + desiredMarginBelow - visibleBottom
+      );
+      const maxScrollKeepTopVisible = Math.max(0, fieldTop - (insets.top + 16));
+      const targetY = Math.min(minScrollToClearKb, maxScrollKeepTopVisible);
+
+      scrollViewRef.current?.scrollTo({
+        y: targetY,
+        animated: true,
+      });
+    },
+    [insets.top, windowHeight]
+  );
+
+  useEffect(() => {
+    const showEvent =
+      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent =
+      Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+
+    const showSub = Keyboard.addListener(showEvent, e => {
+      setIsKeyboardOpen(true);
+      const kbHeight = e.endCoordinates?.height ?? 0;
+      const kbScreenY = e.endCoordinates?.screenY ?? 0;
+      lastKbMetricsRef.current = { height: kbHeight, screenY: kbScreenY };
+
+      requestAnimationFrame(() => {
+        const nextPad = computeKeyboardPadding(
+          kbHeight,
+          kbScreenY,
+          currentHeightRef.current
+        );
+        setKeyboardPadding(nextPad);
+        const activeField = focusedFieldRef.current;
+        if (activeField) {
+          setTimeout(() => {
+            scrollFocusedFieldIntoView(activeField, nextPad);
+          }, 60);
+        }
+      });
+    });
+
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      setIsKeyboardOpen(false);
+      focusedFieldRef.current = null;
+      lastKbMetricsRef.current = null;
+      setKeyboardPadding(0);
+      scrollViewRef.current?.scrollTo({ y: 0, animated: true });
+    });
+
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, [computeKeyboardPadding, scrollFocusedFieldIntoView]);
+
+  const handleRootLayout = (e: LayoutChangeEvent) => {
+    const h = e.nativeEvent.layout.height;
+    currentHeightRef.current = h;
+    if (h > initialHeightRef.current) {
+      initialHeightRef.current = h;
+    }
+    if (lastKbMetricsRef.current) {
+      const nextPad = computeKeyboardPadding(
+        lastKbMetricsRef.current.height,
+        lastKbMetricsRef.current.screenY,
+        h
+      );
+      setKeyboardPadding(nextPad);
+      const activeField = focusedFieldRef.current;
+      if (activeField) {
+        requestAnimationFrame(() => {
+          scrollFocusedFieldIntoView(activeField, nextPad);
+        });
+      }
+    }
+  };
+
+  const handleResendConfirmation = async (targetEmail: string) => {
+    if (isResending || resendCooldown > 0) return;
+    setIsResending(true);
+    const res = await resendConfirmationEmail(targetEmail);
+    setIsResending(false);
+
+    if (res.error) {
+      setAuthBanner({
+        tone: res.rateLimited ? 'warning' : 'error',
+        title: res.rateLimited ? 'Email Rate Limit Reached' : 'Resend Failed',
+        message: res.error,
+      });
+      showToast(res.error);
+      return;
+    }
+
+    setResendCooldown(60);
+    setAuthBanner({
+      tone: 'success',
+      title: 'Confirmation Email Sent',
+      message: `A fresh verification link was sent to ${targetEmail}. Check your inbox and Spam folder.`,
+      resendTargetEmail: targetEmail,
+    });
+    showToast('Verification email resent!');
+  };
 
   const handleSignIn = async () => {
     const cleanEmail = email.trim();
@@ -62,59 +272,103 @@ export default function SignInScreen() {
     setEmailError(nextEmailErr);
     setPasswordError(nextPasswordErr);
 
-    if (nextEmailErr || nextPasswordErr) {
+    if (nextEmailErr || nextPasswordErr || isSubmitting) {
       return;
     }
 
     Keyboard.dismiss();
-    await signIn(cleanEmail);
+    setAuthBanner(null);
+    setIsSubmitting(true);
+    const result = await signIn(cleanEmail, password);
+    setIsSubmitting(false);
+
+    if (result.error) {
+      setAuthBanner({
+        tone: result.rateLimited ? 'warning' : 'error',
+        title: result.emailNotConfirmed
+          ? 'Email Verification Required'
+          : result.rateLimited
+            ? 'Email Rate Limit Reached'
+            : 'Sign In Failed',
+        message: result.error,
+        resendTargetEmail: result.emailNotConfirmed ? cleanEmail : undefined,
+      });
+      showToast(result.error);
+      return;
+    }
+
     showToast(`Welcome back, ${cleanEmail.split('@')[0]}!`);
     router.replace('/');
   };
 
   const handleGoogleSignIn = async () => {
+    if (isSubmitting) return;
     Keyboard.dismiss();
-    showToast('Please enter your email and password above to sign in');
+    setAuthBanner(null);
+    setIsSubmitting(true);
+    const { error, cancelled } = await signInWithGoogle();
+    setIsSubmitting(false);
+
+    if (error) {
+      setAuthBanner({
+        tone: 'error',
+        title: 'Google Sign-In Failed',
+        message: error,
+      });
+      showToast(error);
+      return;
+    }
+
+    if (!cancelled) {
+      showToast('Signed in with Google!');
+      router.replace('/');
+    }
   };
+
+  const sheetBottomPadding = isKeyboardOpen
+    ? keyboardPadding > 0
+      ? keyboardPadding + 12
+      : 16
+    : baseBottomPadding;
 
   return (
     <View style={styles.screen} onLayout={handleRootLayout}>
-      {/* Hero Header fills upper space cleanly above the bottom sheet */}
-      <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
+      <ScrollView
+        ref={scrollViewRef}
+        style={styles.scrollView}
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        bounces={false}>
+        {/* Hero Header fills remaining upper space cleanly above the bottom sheet */}
         <View style={styles.heroWrap}>
           <AuthHeader
             title="Welcome back"
             subtitle="Sign in to access AI health chats and records for your family."
-            compact={isSmallScreen}
+            compact={isSmallScreen || isKeyboardOpen}
             fillAvailable
           />
         </View>
-      </TouchableWithoutFeedback>
 
-      {/* Bottom Sheet: hugs form content at bottom, slides up smoothly on keyboard */}
-      <Animated.View
-        onLayout={handleSheetLayout}
-        style={[
-          styles.sheet,
-          {
-            maxHeight: sheetMaxHeight,
-            transform: [{ translateY: keyboardLift }],
-          },
-        ]}>
-        <ScrollView
-          ref={sheetScrollRef}
-          scrollEnabled={isKeyboardOpen || isSmallScreen}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-          bounces={false}
-          contentContainerStyle={[
-            styles.sheetContent,
-            isSmallScreen && styles.sheetContentCompact,
-            { paddingBottom: baseBottomPadding },
+        {/* Bottom Sheet: anchored cleanly at the bottom without off-screen shifting */}
+        <View
+          onLayout={e => {
+            sheetTopRef.current = e.nativeEvent.layout.y;
+          }}
+          style={[
+            styles.sheet,
+            isSmallScreen && styles.sheetCompact,
+            { paddingBottom: sheetBottomPadding },
           ]}>
           <View style={styles.sheetInner}>
             {/* Email Field */}
             <View
+              onLayout={e => {
+                emailGroupLayoutRef.current = {
+                  y: e.nativeEvent.layout.y,
+                  height: e.nativeEvent.layout.height,
+                };
+              }}
               style={[
                 styles.fieldGroup,
                 isSmallScreen && styles.fieldGroupCompact,
@@ -139,6 +393,10 @@ export default function SignInScreen() {
                   autoComplete="email"
                   returnKeyType="next"
                   value={email}
+                  onFocus={() => {
+                    focusedFieldRef.current = 'email';
+                    scrollFocusedFieldIntoView('email', keyboardPadding);
+                  }}
                   onBlur={() => {
                     setEmailTouched(true);
                     setEmailError(validateEmail(email));
@@ -146,6 +404,9 @@ export default function SignInScreen() {
                   onSubmitEditing={() => passwordInputRef.current?.focus()}
                   onChangeText={t => {
                     setEmail(t);
+                    if (authBanner?.tone === 'error') {
+                      setAuthBanner(null);
+                    }
                     if (emailTouched || emailError) {
                       setEmailError(validateEmail(t));
                     }
@@ -159,6 +420,12 @@ export default function SignInScreen() {
 
             {/* Password Field */}
             <View
+              onLayout={e => {
+                passwordGroupLayoutRef.current = {
+                  y: e.nativeEvent.layout.y,
+                  height: e.nativeEvent.layout.height,
+                };
+              }}
               style={[
                 styles.fieldGroup,
                 isSmallScreen && styles.fieldGroupCompact,
@@ -185,14 +452,8 @@ export default function SignInScreen() {
                   returnKeyType="done"
                   value={password}
                   onFocus={() => {
-                    if (isSmallScreen) {
-                      setTimeout(() => {
-                        sheetScrollRef.current?.scrollTo({
-                          y: 44,
-                          animated: true,
-                        });
-                      }, 120);
-                    }
+                    focusedFieldRef.current = 'password';
+                    scrollFocusedFieldIntoView('password', keyboardPadding);
                   }}
                   onBlur={() => {
                     setPasswordTouched(true);
@@ -201,6 +462,9 @@ export default function SignInScreen() {
                   onSubmitEditing={handleSignIn}
                   onChangeText={t => {
                     setPassword(t);
+                    if (authBanner?.tone === 'error') {
+                      setAuthBanner(null);
+                    }
                     if (passwordTouched || passwordError) {
                       setPasswordError(validatePassword(t));
                     }
@@ -230,15 +494,43 @@ export default function SignInScreen() {
               <Text style={styles.forgotText}>Forgot password?</Text>
             </TouchableOpacity>
 
+            {Boolean(authBanner) && authBanner && (
+              <AuthStatusBanner
+                tone={authBanner.tone}
+                title={authBanner.title}
+                message={authBanner.message}
+                actionLabel={
+                  authBanner.resendTargetEmail
+                    ? isResending
+                      ? 'Sending...'
+                      : resendCooldown > 0
+                        ? `Resend email (${resendCooldown}s)`
+                        : 'Resend confirmation email'
+                    : undefined
+                }
+                actionDisabled={isResending || resendCooldown > 0}
+                onAction={
+                  authBanner.resendTargetEmail
+                    ? () =>
+                        handleResendConfirmation(authBanner.resendTargetEmail!)
+                    : undefined
+                }
+              />
+            )}
+
             {/* Sign In Primary Button */}
             <TouchableOpacity
               style={[
                 styles.primaryButton,
                 isSmallScreen && styles.primaryButtonCompact,
+                isSubmitting && { opacity: 0.65 },
               ]}
               onPress={handleSignIn}
+              disabled={isSubmitting}
               activeOpacity={0.85}>
-              <Text style={styles.primaryButtonText}>Sign In</Text>
+              <Text style={styles.primaryButtonText}>
+                {isSubmitting ? 'Signing in...' : 'Sign In'}
+              </Text>
             </TouchableOpacity>
 
             {/* Divider */}
@@ -257,8 +549,10 @@ export default function SignInScreen() {
               style={[
                 styles.googleButton,
                 isSmallScreen && styles.googleButtonCompact,
+                isSubmitting && { opacity: 0.65 },
               ]}
               onPress={handleGoogleSignIn}
+              disabled={isSubmitting}
               activeOpacity={0.8}>
               <GoogleLogo size={19} />
               <Text style={styles.googleButtonText}>Sign in with Google</Text>
@@ -277,11 +571,8 @@ export default function SignInScreen() {
               </TouchableOpacity>
             </View>
           </View>
-        </ScrollView>
-
-        {/* White backing skirt below sheet so upward slide never reveals a seam */}
-        <View style={styles.keyboardSkirt} pointerEvents="none" />
-      </Animated.View>
+        </View>
+      </ScrollView>
     </View>
   );
 }
@@ -289,7 +580,13 @@ export default function SignInScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: Colors.terracottaDark,
+    backgroundColor: Colors.paper,
+  },
+  scrollView: {
+    flex: 1,
+  },
+  scrollContent: {
+    flexGrow: 1,
   },
   heroWrap: {
     flex: 1,
@@ -299,28 +596,18 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.paper,
     borderTopLeftRadius: Radii.xl,
     borderTopRightRadius: Radii.xl,
+    paddingHorizontal: 22,
+    paddingTop: 20,
     ...Shadows.modal,
   },
-  sheetContent: {
-    paddingHorizontal: 22,
-    paddingTop: 22,
-  },
-  sheetContentCompact: {
+  sheetCompact: {
     paddingHorizontal: 18,
-    paddingTop: 18,
+    paddingTop: 16,
   },
   sheetInner: {
     width: '100%',
     maxWidth: 460,
     alignSelf: 'center',
-  },
-  keyboardSkirt: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    top: '100%',
-    height: 450,
-    backgroundColor: Colors.paper,
   },
   fieldGroup: {
     marginBottom: 12,
