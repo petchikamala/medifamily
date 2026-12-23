@@ -1,26 +1,55 @@
-import React, { useState } from 'react';
+import { AuthHeader } from '@/components/auth/AuthHeader';
+import { AuthStatusBanner } from '@/components/auth/AuthStatusBanner';
+import { LockIcon } from '@/components/common/SvgIcons';
+import { useToast } from '@/components/common/Toast';
+import { Colors, Fonts, Radii, Shadows } from '@/constants/theme';
+import { useAuth } from '@/context/AuthContext';
+import { useAuthKeyboardScroll } from '@/hooks/useAuthKeyboardScroll';
+import { validatePassword } from '@/utils/authValidation';
+import * as Linking from 'expo-linking';
+import { router, useLocalSearchParams } from 'expo-router';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  View,
+  Keyboard,
+  ScrollView,
+  StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
-  StyleSheet,
-  ScrollView,
-  KeyboardAvoidingView,
-  Platform,
+  useWindowDimensions,
+  View,
 } from 'react-native';
-import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { BackIcon, LockIcon } from '@/components/common/SvgIcons';
-import { Colors, Fonts, Radii, Shadows } from '@/constants/theme';
-import { useToast } from '@/components/common/Toast';
-import { useAuth } from '@/context/AuthContext';
+
+type ResetField = 'newPassword' | 'confirmPassword';
 
 export default function ResetPasswordScreen() {
   const insets = useSafeAreaInsets();
-  const params = useLocalSearchParams<{ sentEmail?: string }>();
-  const { updatePassword, cancelPasswordRecovery } = useAuth();
+  const { height: windowHeight } = useWindowDimensions();
+  const params = useLocalSearchParams<{
+    sentEmail?: string;
+    code?: string;
+    token_hash?: string;
+    access_token?: string;
+    refresh_token?: string;
+    type?: string;
+    error?: string;
+    error_description?: string;
+  }>();
+  const incomingUrl = Linking.useLinkingURL();
+  const {
+    user,
+    recoveryLinkError,
+    clearRecoveryLinkError,
+    ensureRecoverySessionFromParams,
+    updatePassword,
+    cancelPasswordRecovery,
+  } = useAuth();
   const { showToast } = useToast();
+
+  const confirmPasswordInputRef = useRef<React.ElementRef<typeof TextInput>>(
+    null
+  );
 
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -28,6 +57,84 @@ export default function ResetPasswordScreen() {
   const [showConfirm, setShowConfirm] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isVerifyingLink, setIsVerifyingLink] = useState(true);
+  const [hasRecoverySession, setHasRecoverySession] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const paramCode = typeof params.code === 'string' ? params.code : undefined;
+    const paramTokenHash =
+      typeof params.token_hash === 'string' ? params.token_hash : undefined;
+    const paramAccess =
+      typeof params.access_token === 'string' ? params.access_token : undefined;
+    const paramRefresh =
+      typeof params.refresh_token === 'string'
+        ? params.refresh_token
+        : undefined;
+    const paramType = typeof params.type === 'string' ? params.type : undefined;
+    const paramErr = typeof params.error === 'string' ? params.error : undefined;
+    const paramErrDesc =
+      typeof params.error_description === 'string'
+        ? params.error_description
+        : undefined;
+
+    void (async () => {
+      const res = await ensureRecoverySessionFromParams({
+        url: incomingUrl,
+        code: paramCode,
+        token_hash: paramTokenHash,
+        access_token: paramAccess,
+        refresh_token: paramRefresh,
+        type: paramType,
+        error: paramErr,
+        error_description: paramErrDesc,
+      });
+      if (!active) return;
+      setHasRecoverySession(res.hasSession);
+      if (res.error) {
+        setErrorMsg(res.error);
+      } else if (res.hasSession) {
+        setErrorMsg('');
+      }
+      setIsVerifyingLink(false);
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [
+    ensureRecoverySessionFromParams,
+    incomingUrl,
+    params.access_token,
+    params.code,
+    params.error,
+    params.error_description,
+    params.refresh_token,
+    params.token_hash,
+    params.type,
+  ]);
+
+  const isSmallScreen = windowHeight < 700;
+  const {
+    scrollViewRef,
+    isKeyboardOpen,
+    sheetBottomPadding,
+    handleRootLayout,
+    handleSheetLayout,
+    registerFieldLayout,
+    handleFieldFocus,
+  } = useAuthKeyboardScroll<ResetField>(
+    {
+      newPassword: { y: 0, height: 96 },
+      confirmPassword: { y: 108, height: 78 },
+    },
+    {
+      insetTop: insets.top,
+      insetBottom: insets.bottom,
+      windowHeight,
+      compact: isSmallScreen,
+    }
+  );
 
   const calculateStrength = (p: string): number => {
     let s = 0;
@@ -39,21 +146,31 @@ export default function ResetPasswordScreen() {
 
   const strength = calculateStrength(newPassword);
 
+  const verifiedEmail = (params.sentEmail || user.email || '').trim();
+
   const handleReset = async () => {
-    if (isSubmitting) return;
-    if (newPassword.length < 8) {
-      setErrorMsg('Use at least 8 characters with letters and numbers.');
+    if (isSubmitting || isVerifyingLink) return;
+    const passwordErr = validatePassword(newPassword);
+    if (passwordErr) {
+      setErrorMsg(passwordErr);
+      showToast(passwordErr);
       return;
     }
     if (!confirmPassword) {
-      setErrorMsg('Please re-enter your new password.');
+      const msg = 'Please re-enter your new password.';
+      setErrorMsg(msg);
+      showToast(msg);
       return;
     }
     if (newPassword !== confirmPassword) {
-      setErrorMsg('Passwords do not match. Please verify both fields.');
+      const msg = 'Passwords do not match. Please verify both fields.';
+      setErrorMsg(msg);
+      showToast(msg);
       return;
     }
 
+    Keyboard.dismiss();
+    clearRecoveryLinkError();
     setErrorMsg('');
     setIsSubmitting(true);
     const { error } = await updatePassword(newPassword);
@@ -66,225 +183,276 @@ export default function ResetPasswordScreen() {
     }
 
     showToast('Password updated! Please sign in with your new password.');
-    router.replace('/(auth)/signin' as any);
+    router.replace({
+      pathname: '/(auth)/signin',
+      params: verifiedEmail
+        ? { pendingEmail: verifiedEmail, passwordReset: '1' }
+        : { passwordReset: '1' },
+    } as any);
   };
 
   const handleCancelToSignIn = async () => {
+    Keyboard.dismiss();
     await cancelPasswordRecovery();
     router.replace('/(auth)/signin' as any);
   };
 
+  const handleRequestNewReset = async () => {
+    Keyboard.dismiss();
+    await cancelPasswordRecovery();
+    router.replace('/(auth)/forgot' as any);
+  };
+
+  const heroSubtitle = verifiedEmail
+    ? `Reset link verified for ${verifiedEmail}. Choose a password you haven’t used before.`
+    : 'Choose a strong password you haven’t used before.';
+
   return (
-    <KeyboardAvoidingView
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      style={styles.keyboardView}>
+    <View style={styles.screen} onLayout={handleRootLayout}>
       <ScrollView
-        contentContainerStyle={[
-          styles.scrollContainer,
-          { paddingTop: insets.top + 16, paddingBottom: Math.max(insets.bottom, 24) },
-        ]}
-        keyboardShouldPersistTaps="handled">
-        {/* Header */}
-        <View style={styles.header}>
-          <TouchableOpacity
-            style={styles.backButton}
-            onPress={handleCancelToSignIn}
-            accessibilityRole="button"
-            accessibilityLabel="Back">
-            <BackIcon size={20} color="#ffffff" />
-          </TouchableOpacity>
-
-          <View style={styles.iconCircle}>
-            <LockIcon size={32} color={Colors.emerald} />
-          </View>
-
-          <Text style={styles.title}>Set a new password</Text>
-          <Text style={styles.subtitle}>
-            {params.sentEmail
-              ? `Reset link verified for ${params.sentEmail}. Choose a password you haven’t used before.`
-              : 'Choose a strong password you haven’t used before.'}
-          </Text>
+        ref={scrollViewRef}
+        style={styles.scrollView}
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        bounces={false}>
+        {/* Hero Header with MediFamily Terracotta Illustration */}
+        <View style={styles.heroWrap}>
+          <AuthHeader
+            title="Set a new password"
+            subtitle={heroSubtitle}
+            compact={isSmallScreen || isKeyboardOpen}
+            fillAvailable
+            onBack={handleCancelToSignIn}
+          />
         </View>
 
-        {/* Form */}
-        <View style={styles.sheet}>
-          {Boolean(errorMsg) && (
-            <View style={styles.errorBanner}>
-              <Text style={styles.errorBannerText}>{errorMsg}</Text>
-            </View>
-          )}
-
-          {/* New Password */}
-          <View style={styles.fieldGroup}>
-            <Text style={styles.fieldLabel}>New password</Text>
-            <View style={styles.inputBox}>
-              <LockIcon size={18} color={Colors.ink400} />
-              <TextInput
-                style={styles.textInput}
-                placeholder="Enter new password"
-                placeholderTextColor={Colors.ink400}
-                secureTextEntry={!showNew}
-                autoCapitalize="none"
-                value={newPassword}
-                onChangeText={t => {
-                  setNewPassword(t);
-                  if (errorMsg) setErrorMsg('');
-                }}
-              />
-              <TouchableOpacity
-                onPress={() => setShowNew(!showNew)}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                <Text style={styles.toggleText}>{showNew ? 'Hide' : 'Show'}</Text>
-              </TouchableOpacity>
-            </View>
-
-            {newPassword.length > 0 && (
-              <View style={styles.meterRow}>
-                <View
-                  style={[
-                    styles.meterBar,
-                    strength >= 1 && { backgroundColor: Colors.alert },
-                  ]}
+        {/* Form Bottom Sheet */}
+        <View
+          onLayout={handleSheetLayout}
+          style={[
+            styles.sheet,
+            isSmallScreen && styles.sheetCompact,
+            { paddingBottom: sheetBottomPadding },
+          ]}>
+          <View style={styles.sheetInner}>
+            {/* New Password */}
+            <View
+              onLayout={registerFieldLayout('newPassword')}
+              style={[
+                styles.fieldGroup,
+                isSmallScreen && styles.fieldGroupCompact,
+              ]}>
+              <Text style={styles.fieldLabel}>New password</Text>
+              <View
+                style={[
+                  styles.inputBox,
+                  isSmallScreen && styles.inputBoxCompact,
+                ]}>
+                <LockIcon size={17} color={Colors.ink400} />
+                <TextInput
+                  style={styles.textInput}
+                  placeholder="Enter new password"
+                  placeholderTextColor={Colors.ink400}
+                  secureTextEntry={!showNew}
+                  autoCapitalize="none"
+                  autoComplete="new-password"
+                  returnKeyType="next"
+                  value={newPassword}
+                  onFocus={() => handleFieldFocus('newPassword', 40)}
+                  onSubmitEditing={() =>
+                    confirmPasswordInputRef.current?.focus()
+                  }
+                  onChangeText={t => {
+                    setNewPassword(t);
+                    if (errorMsg) setErrorMsg('');
+                  }}
                 />
-                <View
-                  style={[
-                    styles.meterBar,
-                    strength >= 2 && { backgroundColor: Colors.honey },
-                  ]}
-                />
-                <View
-                  style={[
-                    styles.meterBar,
-                    strength >= 3 && { backgroundColor: Colors.emerald },
-                  ]}
-                />
+                <TouchableOpacity
+                  onPress={() => setShowNew(!showNew)}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                  <Text style={styles.toggleText}>
+                    {showNew ? 'Hide' : 'Show'}
+                  </Text>
+                </TouchableOpacity>
               </View>
-            )}
-            <Text style={styles.hintText}>Use 8 or more characters with letters and numbers.</Text>
-          </View>
 
-          {/* Confirm Password */}
-          <View style={styles.fieldGroup}>
-            <Text style={styles.fieldLabel}>Confirm password</Text>
-            <View style={styles.inputBox}>
-              <LockIcon size={18} color={Colors.ink400} />
-              <TextInput
-                style={styles.textInput}
-                placeholder="Re-enter new password"
-                placeholderTextColor={Colors.ink400}
-                secureTextEntry={!showConfirm}
-                autoCapitalize="none"
-                value={confirmPassword}
-                onChangeText={t => {
-                  setConfirmPassword(t);
-                  if (errorMsg) setErrorMsg('');
-                }}
+              {newPassword.length > 0 && (
+                <View style={styles.meterRow}>
+                  <View
+                    style={[
+                      styles.meterBar,
+                      strength >= 1 && { backgroundColor: Colors.alert },
+                    ]}
+                  />
+                  <View
+                    style={[
+                      styles.meterBar,
+                      strength >= 2 && { backgroundColor: Colors.honey },
+                    ]}
+                  />
+                  <View
+                    style={[
+                      styles.meterBar,
+                      strength >= 3 && { backgroundColor: Colors.emerald },
+                    ]}
+                  />
+                </View>
+              )}
+              <Text style={styles.hintText}>
+                Use 8 or more characters with letters and numbers.
+              </Text>
+            </View>
+
+            {/* Confirm Password */}
+            <View
+              onLayout={registerFieldLayout('confirmPassword')}
+              style={[
+                styles.fieldGroup,
+                isSmallScreen && styles.fieldGroupCompact,
+              ]}>
+              <Text style={styles.fieldLabel}>Confirm password</Text>
+              <View
+                style={[
+                  styles.inputBox,
+                  isSmallScreen && styles.inputBoxCompact,
+                ]}>
+                <LockIcon size={17} color={Colors.ink400} />
+                <TextInput
+                  ref={confirmPasswordInputRef}
+                  style={styles.textInput}
+                  placeholder="Re-enter new password"
+                  placeholderTextColor={Colors.ink400}
+                  secureTextEntry={!showConfirm}
+                  autoCapitalize="none"
+                  autoComplete="new-password"
+                  returnKeyType="done"
+                  value={confirmPassword}
+                  onFocus={() => handleFieldFocus('confirmPassword', 32)}
+                  onSubmitEditing={handleReset}
+                  onChangeText={t => {
+                    setConfirmPassword(t);
+                    if (errorMsg) setErrorMsg('');
+                  }}
+                />
+                <TouchableOpacity
+                  onPress={() => setShowConfirm(!showConfirm)}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                  <Text style={styles.toggleText}>
+                    {showConfirm ? 'Hide' : 'Show'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {Boolean(errorMsg || recoveryLinkError || (!isVerifyingLink && !hasRecoverySession)) && (
+              <AuthStatusBanner
+                tone="error"
+                title={
+                  recoveryLinkError || !hasRecoverySession
+                    ? 'Reset Link Expired or Invalid'
+                    : 'Password Update Issue'
+                }
+                message={
+                  errorMsg ||
+                  recoveryLinkError ||
+                  'Your reset link has expired or did not include a verified session. Request a new reset link on Forgot Password.'
+                }
+                actionLabel={
+                  recoveryLinkError ||
+                  !hasRecoverySession ||
+                  errorMsg.toLowerCase().includes('forgot password')
+                    ? 'Request new reset link'
+                    : undefined
+                }
+                onAction={
+                  recoveryLinkError ||
+                  !hasRecoverySession ||
+                  errorMsg.toLowerCase().includes('forgot password')
+                    ? handleRequestNewReset
+                    : undefined
+                }
               />
-              <TouchableOpacity
-                onPress={() => setShowConfirm(!showConfirm)}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                <Text style={styles.toggleText}>{showConfirm ? 'Hide' : 'Show'}</Text>
+            )}
+
+            <TouchableOpacity
+              style={[
+                styles.primaryButton,
+                isSmallScreen && styles.primaryButtonCompact,
+                (isSubmitting || isVerifyingLink) && { opacity: 0.65 },
+              ]}
+              onPress={handleReset}
+              disabled={isSubmitting || isVerifyingLink}
+              activeOpacity={0.85}>
+              <Text style={styles.primaryButtonText}>
+                {isVerifyingLink
+                  ? 'Verifying link...'
+                  : isSubmitting
+                    ? 'Updating...'
+                    : 'Reset password'}
+              </Text>
+            </TouchableOpacity>
+
+            <View
+              style={[
+                styles.switchRow,
+                isSmallScreen && styles.switchRowCompact,
+              ]}>
+              <Text style={styles.switchText}>Changed your mind? </Text>
+              <TouchableOpacity onPress={handleCancelToSignIn}>
+                <Text style={styles.switchLink}>Back to sign in</Text>
               </TouchableOpacity>
             </View>
-          </View>
-
-          <TouchableOpacity
-            style={[styles.primaryButton, isSubmitting && { opacity: 0.65 }]}
-            onPress={handleReset}
-            disabled={isSubmitting}
-            activeOpacity={0.85}>
-            <Text style={styles.primaryButtonText}>
-              {isSubmitting ? 'Updating...' : 'Reset password'}
-            </Text>
-          </TouchableOpacity>
-
-          <View style={styles.switchRow}>
-            <Text style={styles.switchText}>Changed your mind? </Text>
-            <TouchableOpacity onPress={handleCancelToSignIn}>
-              <Text style={styles.switchLink}>Back to sign in</Text>
-            </TouchableOpacity>
           </View>
         </View>
       </ScrollView>
-    </KeyboardAvoidingView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  keyboardView: {
+  screen: {
     flex: 1,
-    backgroundColor: '#1c1917',
+    backgroundColor: Colors.paper,
   },
-  scrollContainer: {
+  scrollView: {
+    flex: 1,
+  },
+  scrollContent: {
     flexGrow: 1,
-    justifyContent: 'flex-end',
   },
-  header: {
-    paddingHorizontal: 24,
-    paddingBottom: 24,
-  },
-  backButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: 'rgba(255, 255, 255, 0.15)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 20,
-  },
-  iconCircle: {
-    width: 64,
-    height: 64,
-    borderRadius: 24,
-    backgroundColor: Colors.emeraldSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 16,
-    borderWidth: 2,
-    borderColor: '#a7f3d0',
-  },
-  title: {
-    fontFamily: Fonts.serifBold,
-    fontSize: 26,
-    color: '#ffffff',
-    marginBottom: 6,
-  },
-  subtitle: {
-    fontFamily: Fonts.sans,
-    fontSize: 14,
-    color: '#fed7aa',
-    lineHeight: 20,
+  heroWrap: {
+    flex: 1,
   },
   sheet: {
+    zIndex: 2,
     backgroundColor: Colors.paper,
     borderTopLeftRadius: Radii.xl,
     borderTopRightRadius: Radii.xl,
     paddingHorizontal: 22,
-    paddingTop: 26,
-    paddingBottom: 26,
+    paddingTop: 20,
     ...Shadows.modal,
   },
-  errorBanner: {
-    backgroundColor: Colors.alertSoft,
-    borderWidth: 1,
-    borderColor: Colors.alertBorder,
-    borderRadius: Radii.md,
-    padding: 10,
-    marginBottom: 14,
+  sheetCompact: {
+    paddingHorizontal: 18,
+    paddingTop: 16,
   },
-  errorBannerText: {
-    fontFamily: Fonts.sansMedium,
-    fontSize: 12.5,
-    color: Colors.alert,
+  sheetInner: {
+    width: '100%',
+    maxWidth: 460,
+    alignSelf: 'center',
   },
   fieldGroup: {
-    marginBottom: 14,
+    marginBottom: 12,
+  },
+  fieldGroupCompact: {
+    marginBottom: 10,
   },
   fieldLabel: {
     fontFamily: Fonts.sansSemiBold,
-    fontSize: 13,
+    fontSize: 12.5,
     color: Colors.ink800,
-    marginBottom: 6,
+    marginBottom: 5,
   },
   inputBox: {
     flexDirection: 'row',
@@ -294,25 +462,28 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: Colors.borderSubtle,
     borderRadius: Radii.md,
-    paddingHorizontal: 14,
-    height: 50,
+    paddingHorizontal: 13,
+    height: 46,
+  },
+  inputBoxCompact: {
+    height: 42,
   },
   textInput: {
     flex: 1,
     fontFamily: Fonts.sansMedium,
-    fontSize: 14.5,
+    fontSize: 14,
     color: Colors.ink900,
     paddingVertical: 0,
   },
   toggleText: {
     fontFamily: Fonts.sansBold,
-    fontSize: 12.5,
+    fontSize: 12,
     color: Colors.terracotta,
   },
   meterRow: {
     flexDirection: 'row',
     gap: 5,
-    marginTop: 8,
+    marginTop: 7,
   },
   meterBar: {
     flex: 1,
@@ -322,38 +493,44 @@ const styles = StyleSheet.create({
   },
   hintText: {
     fontFamily: Fonts.sans,
-    fontSize: 12,
+    fontSize: 11.5,
     color: Colors.ink500,
-    marginTop: 6,
+    marginTop: 5,
   },
   primaryButton: {
     backgroundColor: Colors.terracotta,
     borderRadius: Radii.md,
-    paddingVertical: 14,
+    paddingVertical: 13,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 8,
+    marginTop: 6,
     ...Shadows.subtle,
+  },
+  primaryButtonCompact: {
+    paddingVertical: 11.5,
   },
   primaryButtonText: {
     fontFamily: Fonts.sansBold,
-    fontSize: 15.5,
+    fontSize: 15,
     color: '#ffffff',
   },
   switchRow: {
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
-    marginTop: 20,
+    marginTop: 16,
+  },
+  switchRowCompact: {
+    marginTop: 12,
   },
   switchText: {
     fontFamily: Fonts.sans,
-    fontSize: 13.5,
+    fontSize: 13,
     color: Colors.ink500,
   },
   switchLink: {
     fontFamily: Fonts.sansBold,
-    fontSize: 13.5,
+    fontSize: 13,
     color: Colors.terracotta,
   },
 });

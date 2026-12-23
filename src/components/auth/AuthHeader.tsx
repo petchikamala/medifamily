@@ -28,6 +28,8 @@ export function AuthHeader({
 }: AuthHeaderProps) {
   const insets = useSafeAreaInsets();
   const minHeroHeight = (compact ? 154 : 184) + insets.top;
+  const contentTopPadding =
+    insets.top + (onBack ? (compact ? 50 : 56) : compact ? 12 : 16);
 
   return (
     <View
@@ -36,7 +38,7 @@ export function AuthHeader({
         fillAvailable && styles.containerFill,
         {
           minHeight: minHeroHeight,
-          paddingTop: insets.top + (compact ? 12 : 16),
+          paddingTop: contentTopPadding,
         },
       ]}>
       {/* MediFamily Terracotta Hero Background Illustration */}
@@ -48,18 +50,22 @@ export function AuthHeader({
         accessibilityLabel="Medi Family healthcare illustration"
       />
 
+      {onBack && (
+        <TouchableOpacity
+          style={[
+            styles.backButton,
+            { top: insets.top + (compact ? 6 : 10) },
+          ]}
+          onPress={onBack}
+          accessibilityRole="button"
+          accessibilityLabel="Go back">
+          <BackIcon size={18} color="#ffffff" />
+        </TouchableOpacity>
+      )}
+
       {/* Foreground Brand & Screen Heading */}
       <View style={styles.content}>
         <View style={styles.brandBadge}>
-          {onBack && (
-            <TouchableOpacity
-              style={styles.backButton}
-              onPress={onBack}
-              accessibilityRole="button"
-              accessibilityLabel="Go back">
-              <BackIcon size={18} color="#ffffff" />
-            </TouchableOpacity>
-          )}
           <View style={styles.logoTile}>
             <MedicalLogo size={24} color={Colors.terracotta} />
           </View>
@@ -104,9 +110,12 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   backButton: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    position: 'absolute',
+    left: 18,
+    zIndex: 3,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: 'rgba(255, 255, 255, 0.2)',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.3)',

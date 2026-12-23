@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Medi Family — Opening App...</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+        background-color: #f5efe6;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+          Helvetica, Arial, sans-serif;
+        color: #1c1917;
+        box-sizing: border-box;
+      }
+      .card {
+        width: 100%;
+        max-width: 420px;
+        background-color: #ffffff;
+        border: 1px solid #e6dcce;
+        border-radius: 20px;
+        overflow: hidden;
+        box-shadow: 0 10px 28px rgba(28, 25, 23, 0.08);
+      }
+      .header {
+        background: linear-gradient(135deg, #c2410c 0%, #9a3412 100%);
+        padding: 26px 24px 22px;
+        color: #ffffff;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 14px;
+      }
+      .logo {
+        width: 36px;
+        height: 36px;
+        border-radius: 11px;
+        background: #ffffff;
+        color: #c2410c;
+        font-size: 20px;
+        font-weight: 800;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .brand-name {
+        font-family: Georgia, 'Times New Roman', serif;
+        font-size: 20px;
+        font-weight: 700;
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-family: Georgia, 'Times New Roman', serif;
+        font-size: 22px;
+        line-height: 1.25;
+      }
+      .sub {
+        margin: 0;
+        font-size: 13.5px;
+        color: #fff7ed;
+        line-height: 1.45;
+      }
+      .body {
+        padding: 24px;
+      }
+      .info {
+        margin: 0 0 18px;
+        font-size: 14.5px;
+        line-height: 1.55;
+        color: #57534e;
+      }
+      .btn {
+        display: block;
+        width: 100%;
+        box-sizing: border-box;
+        text-align: center;
+        background-color: #c2410c;
+        color: #ffffff;
+        text-decoration: none;
+        font-size: 15.5px;
+        font-weight: 700;
+        padding: 14px 18px;
+        border-radius: 12px;
+      }
+      .btn:active {
+        background-color: #9a3412;
+      }
+      .error-box {
+        display: none;
+        background-color: #fef2f2;
+        border: 1px solid #fecaca;
+        color: #dc2626;
+        border-radius: 12px;
+        padding: 12px 14px;
+        font-size: 13.5px;
+        line-height: 1.5;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="header">
+        <div class="brand">
+          <div class="logo">+</div>
+          <div class="brand-name">Medi Family</div>
+        </div>
+        <h1 id="heading">Opening Medi Family…</h1>
+        <p class="sub" id="subheading">
+          Verifying your secure link safely without email-scanner interference.
+        </p>
+      </div>
+      <div class="body">
+        <p class="info" id="description">
+          If the Medi Family app does not open automatically in a moment, tap the
+          button below to continue.
+        </p>
+        <a id="openBtn" class="btn" href="#">Continue in Medi Family &rarr;</a>
+        <div id="errorBox" class="error-box"></div>
+      </div>
+    </main>
+
+    <script>
+      (function () {
+        var params = new URLSearchParams(window.location.search);
+        var tokenHash = params.get('token_hash') || '';
+        var type = params.get('type') || 'signup';
+        var rawRedirect = params.get('redirect_to') || '';
+
+        var fallbackTarget =
+          type === 'recovery' ? 'medifamily://reset' : 'medifamily://signin';
+
+        var allowed = /^(medifamily|exps?):\/\//i.test(rawRedirect);
+        var baseTarget = allowed ? rawRedirect : fallbackTarget;
+
+        var openBtn = document.getElementById('openBtn');
+        var errorBox = document.getElementById('errorBox');
+        var heading = document.getElementById('heading');
+        var subheading = document.getElementById('subheading');
+        var description = document.getElementById('description');
+
+        if (!tokenHash) {
+          openBtn.style.display = 'none';
+          description.style.display = 'none';
+          errorBox.style.display = 'block';
+          errorBox.textContent =
+            'Verification token is missing from this link. Please request a fresh email inside Medi Family.';
+          return;
+        }
+
+        if (type === 'recovery') {
+          heading.textContent = 'Reset Your Password';
+          subheading.textContent =
+            'Opening the Set New Password screen in Medi Family.';
+        } else {
+          heading.textContent = 'Confirm Your Email';
+          subheading.textContent =
+            'Opening Sign In in Medi Family to finish verification.';
+        }
+
+        var separator = baseTarget.indexOf('?') === -1 ? '?' : '&';
+        var deepLink =
+          baseTarget +
+          separator +
+          'token_hash=' +
+          encodeURIComponent(tokenHash) +
+          '&type=' +
+          encodeURIComponent(type);
+
+        openBtn.setAttribute('href', deepLink);
+
+        // Redirect via client JS so automated email link scanners (which only GET HTML)
+        // never consume the single-use verification token before the user opens the app.
+        setTimeout(function () {
+          window.location.replace(deepLink);
+        }, 120);
+      })();
+    </script>
+  </body>
+</html>

@@ -69,7 +69,6 @@ export default function ForgotPasswordScreen() {
         title: result.rateLimited ? 'Email Rate Limit Reached' : 'Reset Failed',
         message: result.error,
       });
-      showToast(result.error);
       return;
     }
 
@@ -165,21 +164,13 @@ export default function ForgotPasswordScreen() {
             disabled={isSubmitting}
             activeOpacity={0.85}>
             <Text style={styles.primaryButtonText}>
-              {isSubmitting ? 'Sending...' : 'Send reset link'}
+              {isSubmitting ? 'Sending...' : 'Send Link as Email'}
             </Text>
           </TouchableOpacity>
 
           <View style={styles.switchRow}>
             <Text style={styles.switchText}>Remembered it? </Text>
-            {Boolean(authBanner) && authBanner && (
-            <AuthStatusBanner
-              tone={authBanner.tone}
-              title={authBanner.title}
-              message={authBanner.message}
-            />
-          )}
-
-          <TouchableOpacity onPress={() => router.push('/(auth)/signin' as any)}>
+            <TouchableOpacity onPress={() => router.push('/(auth)/signin' as any)}>
               <Text style={styles.switchLink}>Sign in</Text>
             </TouchableOpacity>
           </View>

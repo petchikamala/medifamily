@@ -155,7 +155,6 @@ export default function SignUpScreen() {
         message: result.error,
         showSignInAction: Boolean(result.userAlreadyExists),
       });
-      showToast(result.error);
       return;
     }
 
@@ -196,7 +195,6 @@ export default function SignUpScreen() {
         title: 'Google Sign-Up Failed',
         message: error,
       });
-      showToast(error);
       return;
     }
 

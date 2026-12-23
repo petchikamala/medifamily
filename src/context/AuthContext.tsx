@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Session, User as SupabaseUser } from '@supabase/supabase-js';
 import * as Linking from 'expo-linking';
 import * as WebBrowser from 'expo-web-browser';
-import React, {
+import {
   createContext,
   ReactNode,
   useCallback,
@@ -11,8 +11,13 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { AppState } from 'react-native';
 import {
   createSessionFromUrl,
+  establishSessionFromParams,
+  hasAuthCredentialsInUrl,
+  isEmailConfirmationUrl,
+  isExplicitSignupConfirmationUrl,
   isRecoveryUrl,
   isSupabaseConfigured,
   supabase,
@@ -23,6 +28,31 @@ WebBrowser.maybeCompleteAuthSession();
 
 const PROFILE_KEY_PREFIX = '@medifamily_profile_';
 const TOUR_DONE_KEY_PREFIX = '@medifamily_tour_done_';
+const PENDING_RECOVERY_AT_KEY = '@medifamily_pending_recovery_at';
+const PENDING_RECOVERY_TTL_MS = 30 * 60 * 1000;
+
+async function markPendingPasswordReset() {
+  await AsyncStorage.setItem(PENDING_RECOVERY_AT_KEY, String(Date.now())).catch(
+    () => {}
+  );
+}
+
+async function clearPendingPasswordReset() {
+  await AsyncStorage.removeItem(PENDING_RECOVERY_AT_KEY).catch(() => {});
+}
+
+async function hasRecentPendingPasswordReset(): Promise<boolean> {
+  const raw = await AsyncStorage.getItem(PENDING_RECOVERY_AT_KEY).catch(
+    () => null
+  );
+  if (!raw) return false;
+  const ts = Number(raw);
+  if (!Number.isFinite(ts) || Date.now() - ts > PENDING_RECOVERY_TTL_MS) {
+    await clearPendingPasswordReset();
+    return false;
+  }
+  return true;
+}
 
 export interface AuthActionResult {
   error: string | null;
@@ -33,12 +63,38 @@ export interface AuthActionResult {
   userAlreadyExists?: boolean;
 }
 
+export interface EmailConfirmationNotice {
+  confirmed: boolean;
+  error?: string;
+}
+
 interface AuthContextType {
   user: UserProfile;
   isAuthenticated: boolean;
   isNewUser: boolean;
   isLoading: boolean;
   isPasswordRecovery: boolean;
+  recoveryLinkError: string | null;
+  clearRecoveryLinkError: () => void;
+  ensureRecoverySessionFromParams: (params: {
+    url?: string | null;
+    code?: string;
+    token_hash?: string;
+    access_token?: string;
+    refresh_token?: string;
+    type?: string;
+    error?: string;
+    error_description?: string;
+  }) => Promise<{ hasSession: boolean; error: string | null }>;
+  emailConfirmationNotice: EmailConfirmationNotice | null;
+  clearEmailConfirmationNotice: () => void;
+  ensureEmailConfirmationFromParams: (params: {
+    url?: string | null;
+    token_hash?: string;
+    type?: string;
+    error?: string;
+    error_description?: string;
+  }) => Promise<void>;
   signIn: (email: string, password: string) => Promise<AuthActionResult>;
   signUp: (
     name: string,
@@ -76,6 +132,15 @@ const AuthContext = createContext<AuthContextType>({
   isNewUser: false,
   isLoading: true,
   isPasswordRecovery: false,
+  recoveryLinkError: null,
+  clearRecoveryLinkError: () => {},
+  ensureRecoverySessionFromParams: async () => ({
+    hasSession: false,
+    error: null,
+  }),
+  emailConfirmationNotice: null,
+  clearEmailConfirmationNotice: () => {},
+  ensureEmailConfirmationFromParams: async () => {},
   signIn: async () => ({ error: null }),
   signUp: async () => ({ error: null }),
   resendConfirmationEmail: async () => ({ error: null }),
@@ -181,8 +246,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isNewUser, setIsNewUser] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isPasswordRecovery, setIsPasswordRecovery] = useState<boolean>(false);
+  const [recoveryLinkError, setRecoveryLinkError] = useState<string | null>(
+    null
+  );
+  const [emailConfirmationNotice, setEmailConfirmationNotice] =
+    useState<EmailConfirmationNotice | null>(null);
   const activeUserIdRef = useRef<string | null>(null);
   const pendingRecoveryRef = useRef<boolean>(false);
+  const pendingResetMemoryRef = useRef<boolean>(false);
+  const lastProcessedUrlRef = useRef<string | null>(null);
+  const mountedRef = useRef<boolean>(true);
+  const liveLinkingUrl = Linking.useLinkingURL();
+
+  const clearRecoveryLinkError = useCallback(() => {
+    setRecoveryLinkError(null);
+  }, []);
+
+  const clearEmailConfirmationNotice = useCallback(() => {
+    setEmailConfirmationNotice(null);
+  }, []);
 
   const hydrateSessionUser = useCallback(async (session: Session | null) => {
     if (!session?.user) {
@@ -219,28 +301,226 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const ensureEmailConfirmationFromParams = useCallback(
+    async (params: {
+      url?: string | null;
+      token_hash?: string;
+      type?: string;
+      error?: string;
+      error_description?: string;
+    }) => {
+      if (!isSupabaseConfigured) return;
+
+      if (params.url && !isRecoveryUrl(params.url)) {
+        const res = await createSessionFromUrl(params.url);
+        if (res.isEmailConfirmation) {
+          await supabase.auth.signOut().catch(() => {});
+          await hydrateSessionUser(null);
+          setEmailConfirmationNotice(prev =>
+            prev?.confirmed
+              ? prev
+              : res.error
+                ? { confirmed: false, error: res.error }
+                : { confirmed: true }
+          );
+        }
+        return;
+      }
+
+      if (params.error || params.error_description) {
+        const err = params.error_description || params.error;
+        setEmailConfirmationNotice(prev =>
+          prev?.confirmed ? prev : { confirmed: false, error: err }
+        );
+        return;
+      }
+
+      if (params.token_hash && params.type !== 'recovery') {
+        const res = await establishSessionFromParams({
+          token_hash: params.token_hash,
+          type: params.type === 'email' ? 'email' : 'signup',
+        });
+        await supabase.auth.signOut().catch(() => {});
+        await hydrateSessionUser(null);
+        setEmailConfirmationNotice(prev =>
+          prev?.confirmed
+            ? prev
+            : res.error
+              ? { confirmed: false, error: res.error }
+              : { confirmed: true }
+        );
+      }
+    },
+    [hydrateSessionUser]
+  );
+
+  const ensureRecoverySessionFromParams = useCallback(
+    async (params: {
+      url?: string | null;
+      code?: string;
+      token_hash?: string;
+      access_token?: string;
+      refresh_token?: string;
+      type?: string;
+      error?: string;
+      error_description?: string;
+    }): Promise<{ hasSession: boolean; error: string | null }> => {
+      if (!isSupabaseConfigured) {
+        return {
+          hasSession: false,
+          error: 'Supabase URL or key is missing in your .env file.',
+        };
+      }
+
+      const { data: existingData } = await supabase.auth.getSession();
+      if (existingData.session) {
+        pendingRecoveryRef.current = true;
+        setIsPasswordRecovery(true);
+        setRecoveryLinkError(null);
+        await hydrateSessionUser(existingData.session);
+        return { hasSession: true, error: null };
+      }
+
+      if (params.url) {
+        const res = await createSessionFromUrl(params.url, {
+          forceRecoveryIfAuthCode: true,
+        });
+        if (res.session) {
+          pendingRecoveryRef.current = true;
+          setIsPasswordRecovery(true);
+          setRecoveryLinkError(null);
+          await hydrateSessionUser(res.session);
+          return { hasSession: true, error: null };
+        }
+        if (res.error) {
+          setRecoveryLinkError(res.error);
+          return { hasSession: false, error: res.error };
+        }
+      }
+
+      if (
+        params.code ||
+        params.token_hash ||
+        (params.access_token && params.refresh_token) ||
+        params.error ||
+        params.error_description
+      ) {
+        const res = await establishSessionFromParams(params);
+        if (res.session) {
+          pendingRecoveryRef.current = true;
+          setIsPasswordRecovery(true);
+          setRecoveryLinkError(null);
+          await hydrateSessionUser(res.session);
+          return { hasSession: true, error: null };
+        }
+        if (res.error) {
+          setRecoveryLinkError(res.error);
+          return { hasSession: false, error: res.error };
+        }
+      }
+
+      const { data: finalData } = await supabase.auth.getSession();
+      if (finalData.session) {
+        pendingRecoveryRef.current = true;
+        setIsPasswordRecovery(true);
+        setRecoveryLinkError(null);
+        await hydrateSessionUser(finalData.session);
+        return { hasSession: true, error: null };
+      }
+
+      return { hasSession: false, error: null };
+    },
+    [hydrateSessionUser]
+  );
+
+  const processIncomingAuthUrl = useCallback(
+    async (rawUrl: string): Promise<boolean> => {
+      if (!rawUrl || rawUrl.includes('medifamily://sos')) {
+        return false;
+      }
+      if (lastProcessedUrlRef.current === rawUrl) {
+        return false;
+      }
+      lastProcessedUrlRef.current = rawUrl;
+
+      const explicitRecovery = isRecoveryUrl(rawUrl);
+      const syncFallback =
+        pendingResetMemoryRef.current &&
+        hasAuthCredentialsInUrl(rawUrl) &&
+        !isExplicitSignupConfirmationUrl(rawUrl);
+
+      // Mark recovery synchronously BEFORE awaiting storage/network so _layout cannot race to Sign-In
+      if (explicitRecovery || syncFallback) {
+        pendingRecoveryRef.current = true;
+        if (mountedRef.current) {
+          setIsPasswordRecovery(true);
+        }
+      }
+
+      const recentReset = await hasRecentPendingPasswordReset();
+      const fallbackRecovery =
+        (pendingResetMemoryRef.current || recentReset) &&
+        hasAuthCredentialsInUrl(rawUrl) &&
+        !isExplicitSignupConfirmationUrl(rawUrl);
+
+      if ((explicitRecovery || fallbackRecovery) && mountedRef.current) {
+        pendingRecoveryRef.current = true;
+        setIsPasswordRecovery(true);
+      }
+
+      const { session, isRecovery, isEmailConfirmation, error } =
+        await createSessionFromUrl(rawUrl, {
+          forceRecoveryIfAuthCode: fallbackRecovery,
+        });
+      if (!mountedRef.current) return false;
+
+      if (isRecovery || pendingRecoveryRef.current) {
+        setIsPasswordRecovery(true);
+        setRecoveryLinkError(error || null);
+        if (session) {
+          await hydrateSessionUser(session);
+        }
+        return false;
+      }
+
+      if (isEmailConfirmation || isEmailConfirmationUrl(rawUrl)) {
+        await supabase.auth.signOut().catch(() => {});
+        await hydrateSessionUser(null);
+        setEmailConfirmationNotice(prev =>
+          prev?.confirmed
+            ? prev
+            : error
+              ? { confirmed: false, error }
+              : { confirmed: true }
+        );
+        return true;
+      }
+
+      return false;
+    },
+    [hydrateSessionUser]
+  );
+
   useEffect(() => {
+    mountedRef.current = true;
     let active = true;
 
     async function initAuth() {
       try {
         if (isSupabaseConfigured) {
-          const initialUrl = await Linking.getInitialURL().catch(() => null);
+          let handledConfirmationRedirect = false;
+          const initialUrl =
+            Linking.getLinkingURL() ||
+            (await Linking.getInitialURL().catch(() => null));
           if (initialUrl && !initialUrl.includes('medifamily://sos')) {
-            // Mark recovery BEFORE exchanging the code so SIGNED_IN events cannot race to the chat page
-            if (isRecoveryUrl(initialUrl)) {
-              pendingRecoveryRef.current = true;
-              if (active) setIsPasswordRecovery(true);
-            }
-            const { isRecovery } = await createSessionFromUrl(initialUrl);
-            if (active && (isRecovery || pendingRecoveryRef.current)) {
-              setIsPasswordRecovery(true);
-            }
+            handledConfirmationRedirect = await processIncomingAuthUrl(initialUrl);
           }
 
-          const { data } = await supabase.auth.getSession();
-          if (active) {
-            await hydrateSessionUser(data.session);
+          if (!handledConfirmationRedirect) {
+            const { data } = await supabase.auth.getSession();
+            if (active) {
+              await hydrateSessionUser(data.session);
+            }
           }
         }
       } catch (e) {
@@ -272,23 +552,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const urlSub = Linking.addEventListener('url', event => {
       if (!event.url || event.url.includes('medifamily://sos')) return;
-      if (isRecoveryUrl(event.url)) {
-        pendingRecoveryRef.current = true;
-        setIsPasswordRecovery(true);
-      }
-      void createSessionFromUrl(event.url).then(({ isRecovery }) => {
-        if (active && (isRecovery || pendingRecoveryRef.current)) {
-          setIsPasswordRecovery(true);
+      void processIncomingAuthUrl(event.url);
+    });
+
+    const appStateSub = AppState.addEventListener('change', state => {
+      if (state !== 'active' || !active) return;
+      void (async () => {
+        const resumedUrl =
+          Linking.getLinkingURL() ||
+          (await Linking.getInitialURL().catch(() => null));
+        if (resumedUrl && !resumedUrl.includes('medifamily://sos')) {
+          await processIncomingAuthUrl(resumedUrl);
         }
-      });
+      })();
     });
 
     return () => {
+      mountedRef.current = false;
       active = false;
       authSub.subscription.unsubscribe();
       urlSub.remove();
+      appStateSub.remove();
     };
-  }, [hydrateSessionUser]);
+  }, [hydrateSessionUser, processIncomingAuthUrl]);
+
+  useEffect(() => {
+    if (!liveLinkingUrl) return;
+    void processIncomingAuthUrl(liveLinkingUrl);
+  }, [liveLinkingUrl, processIncomingAuthUrl]);
 
   const signIn = async (
     email: string,
@@ -308,6 +599,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     if (data.session) {
+      pendingResetMemoryRef.current = false;
+      await clearPendingPasswordReset();
+      setEmailConfirmationNotice(null);
       await hydrateSessionUser(data.session);
     }
 
@@ -326,6 +620,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const cleanName = name.trim();
     const cleanEmail = email.trim();
+    pendingResetMemoryRef.current = false;
+    await clearPendingPasswordReset();
 
     const { data, error } = await supabase.auth.signUp({
       email: cleanEmail,
@@ -334,7 +630,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         data: {
           full_name: cleanName,
         },
-        emailRedirectTo: Linking.createURL('/'),
+        emailRedirectTo: Linking.createURL('signin'),
       },
     });
 
@@ -399,12 +695,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!cleanEmail) {
       return { error: 'Enter your email address first.' };
     }
+    pendingResetMemoryRef.current = false;
+    await clearPendingPasswordReset();
 
     const { error } = await supabase.auth.resend({
       type: 'signup',
       email: cleanEmail,
       options: {
-        emailRedirectTo: Linking.createURL('/'),
+        emailRedirectTo: Linking.createURL('signin'),
       },
     });
 
@@ -483,6 +781,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return formatSupabaseAuthError(error);
     }
 
+    pendingResetMemoryRef.current = true;
+    await markPendingPasswordReset();
     return { error: null };
   };
 
@@ -493,6 +793,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return { error: 'Supabase URL or key is missing in your .env file.' };
     }
 
+    const { data: sessionData } = await supabase.auth.getSession();
+    if (!sessionData.session) {
+      return {
+        error:
+          'Your reset link has expired or is missing an active session. Please request a new reset link on Forgot Password.',
+      };
+    }
+
     const { error } = await supabase.auth.updateUser({
       password: newPassword,
     });
@@ -501,15 +809,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return formatSupabaseAuthError(error);
     }
 
+    pendingResetMemoryRef.current = false;
+    await clearPendingPasswordReset();
     pendingRecoveryRef.current = false;
     setIsPasswordRecovery(false);
+    setRecoveryLinkError(null);
+    Linking.clearInitialURL();
     await supabase.auth.signOut();
     return { error: null };
   };
 
   const cancelPasswordRecovery = async () => {
+    pendingResetMemoryRef.current = false;
+    await clearPendingPasswordReset();
     pendingRecoveryRef.current = false;
     setIsPasswordRecovery(false);
+    setRecoveryLinkError(null);
+    Linking.clearInitialURL();
     activeUserIdRef.current = null;
     setUser(DEFAULT_USER);
     setIsAuthenticated(false);
@@ -591,6 +907,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         isNewUser,
         isLoading,
         isPasswordRecovery,
+        recoveryLinkError,
+        clearRecoveryLinkError,
+        ensureRecoverySessionFromParams,
+        emailConfirmationNotice,
+        clearEmailConfirmationNotice,
+        ensureEmailConfirmationFromParams,
         signIn,
         signUp,
         resendConfirmationEmail,

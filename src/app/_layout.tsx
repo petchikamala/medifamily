@@ -34,7 +34,12 @@ import { UploadsProvider } from '@/context/UploadsContext';
 SplashScreen.preventAutoHideAsync();
 
 function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
-  const { isAuthenticated, isLoading, isPasswordRecovery } = useAuth();
+  const {
+    isAuthenticated,
+    isLoading,
+    isPasswordRecovery,
+    emailConfirmationNotice,
+  } = useAuth();
   const segments = useSegments();
   const router = useRouter();
   const tourRootRef = useRef<MeasurableViewRef>(null);
@@ -50,10 +55,18 @@ function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
     const segList = segments as string[];
     const inAuthGroup = segList[0] === '(auth)';
     const onResetScreen = inAuthGroup && segList[1] === 'reset';
+    const onSignInScreen = inAuthGroup && segList[1] === 'signin';
 
     if (isPasswordRecovery) {
       if (!onResetScreen) {
         router.replace('/(auth)/reset' as any);
+      }
+      return;
+    }
+
+    if (emailConfirmationNotice && !isAuthenticated) {
+      if (!onSignInScreen) {
+        router.replace('/(auth)/signin' as any);
       }
       return;
     }
@@ -63,7 +76,14 @@ function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
     } else if (isAuthenticated && inAuthGroup) {
       router.replace('/' as any);
     }
-  }, [isAuthenticated, isLoading, isPasswordRecovery, segments, router]);
+  }, [
+    isAuthenticated,
+    isLoading,
+    isPasswordRecovery,
+    emailConfirmationNotice,
+    segments,
+    router,
+  ]);
 
   return (
     <View ref={tourRootRef} collapsable={false} style={{ flex: 1 }}>
