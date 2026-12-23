@@ -107,11 +107,6 @@ const codeExchangeResults = new Map<
   Promise<{ session: Session | null; error: string | null }>
 >();
 
-const tokenHashVerifyResults = new Map<
-  string,
-  Promise<{ session: Session | null; error: string | null }>
->();
-
 async function exchangeCodeOnce(
   code: string
 ): Promise<{ session: Session | null; error: string | null }> {
@@ -133,35 +128,6 @@ async function exchangeCodeOnce(
     }));
 
   codeExchangeResults.set(code, promise);
-  return promise;
-}
-
-async function verifyTokenHashOnce(
-  tokenHash: string,
-  otpType: 'signup' | 'email' | 'recovery'
-): Promise<{ session: Session | null; error: string | null }> {
-  const cacheKey = `${otpType}:${tokenHash}`;
-  const existing = tokenHashVerifyResults.get(cacheKey);
-  if (existing) {
-    return existing;
-  }
-
-  const promise = supabase.auth
-    .verifyOtp({
-      token_hash: tokenHash,
-      type: otpType,
-    })
-    .then(({ data, error }) => ({
-      session: data.session ?? null,
-      error: error?.message ?? null,
-    }))
-    .catch(err => ({
-      session: null,
-      error:
-        err instanceof Error ? err.message : 'Failed to verify email link.',
-    }));
-
-  tokenHashVerifyResults.set(cacheKey, promise);
   return promise;
 }
 
@@ -193,7 +159,14 @@ export async function establishSessionFromParams(params: {
       params.type === 'recovery'
         ? params.type
         : 'recovery';
-    return verifyTokenHashOnce(params.token_hash, otpType);
+    const { data, error } = await supabase.auth.verifyOtp({
+      token_hash: params.token_hash,
+      type: otpType,
+    });
+    if (error) {
+      return { session: null, error: error.message };
+    }
+    return { session: data.session ?? null, error: null };
   }
 
   if (params.access_token && params.refresh_token) {
@@ -211,10 +184,10 @@ export async function establishSessionFromParams(params: {
 }
 
 /**
- * Completes a Supabase PKCE, token_hash, or implicit OAuth/recovery deep link URL
+ * Completes a Supabase PKCE or implicit OAuth/recovery deep link URL
  * and establishes a persistent Supabase auth session.
- * Sign-up confirmation redirects to Sign-In verify any token_hash and leave the user
- * signed out so they land directly on the Sign-In screen after verification.
+ * Sign-up confirmation redirects to Sign-In intentionally leave the user signed out
+ * so they land directly on the Sign-In screen after verification.
  */
 export async function createSessionFromUrl(
   url: string,
@@ -246,16 +219,6 @@ export async function createSessionFromUrl(
   }
 
   if (isEmailConfirmation) {
-    if (params.token_hash) {
-      const otpType = params.type === 'email' ? 'email' : 'signup';
-      const { error } = await verifyTokenHashOnce(params.token_hash, otpType);
-      return {
-        session: null,
-        isRecovery: false,
-        isEmailConfirmation: true,
-        error,
-      };
-    }
     return {
       session: null,
       isRecovery: false,

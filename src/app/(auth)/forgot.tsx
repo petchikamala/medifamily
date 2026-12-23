@@ -72,14 +72,13 @@ export default function ForgotPasswordScreen() {
       return;
     }
 
-    setAuthBanner({
-      tone: 'success',
-      title: 'Reset Link Dispatched',
-      message: `Check ${cleanEmail} (including Spam) and open the Reset Password link on this device.`,
-    });
     showToast(
-      `Reset link sent to ${cleanEmail}! Open the email link on this device.`
+      `Verification code sent to ${cleanEmail}! Check your email and enter the 6-digit code.`
     );
+    router.push({
+      pathname: '/(auth)/reset',
+      params: { sentEmail: cleanEmail },
+    } as any);
   };
 
   return (

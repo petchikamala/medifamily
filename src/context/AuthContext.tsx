@@ -88,13 +88,6 @@ interface AuthContextType {
   }) => Promise<{ hasSession: boolean; error: string | null }>;
   emailConfirmationNotice: EmailConfirmationNotice | null;
   clearEmailConfirmationNotice: () => void;
-  ensureEmailConfirmationFromParams: (params: {
-    url?: string | null;
-    token_hash?: string;
-    type?: string;
-    error?: string;
-    error_description?: string;
-  }) => Promise<void>;
   signIn: (email: string, password: string) => Promise<AuthActionResult>;
   signUp: (
     name: string,
@@ -103,8 +96,14 @@ interface AuthContextType {
     vitals?: Partial<UserProfile>
   ) => Promise<AuthActionResult>;
   resendConfirmationEmail: (email: string) => Promise<AuthActionResult>;
+  verifySignupOtp: (email: string, token: string) => Promise<AuthActionResult>;
   signInWithGoogle: () => Promise<AuthActionResult>;
   sendPasswordReset: (email: string) => Promise<AuthActionResult>;
+  verifyRecoveryOtpAndUpdatePassword: (
+    email: string,
+    token: string,
+    newPassword: string
+  ) => Promise<AuthActionResult>;
   updatePassword: (newPassword: string) => Promise<AuthActionResult>;
   cancelPasswordRecovery: () => Promise<void>;
   signOut: () => Promise<void>;
@@ -140,12 +139,13 @@ const AuthContext = createContext<AuthContextType>({
   }),
   emailConfirmationNotice: null,
   clearEmailConfirmationNotice: () => {},
-  ensureEmailConfirmationFromParams: async () => {},
   signIn: async () => ({ error: null }),
   signUp: async () => ({ error: null }),
   resendConfirmationEmail: async () => ({ error: null }),
+  verifySignupOtp: async () => ({ error: null }),
   signInWithGoogle: async () => ({ error: null }),
   sendPasswordReset: async () => ({ error: null }),
+  verifyRecoveryOtpAndUpdatePassword: async () => ({ error: null }),
   updatePassword: async () => ({ error: null }),
   cancelPasswordRecovery: async () => {},
   signOut: async () => {},
@@ -201,6 +201,18 @@ function formatSupabaseAuthError(err: {
   ) {
     return {
       error: 'Incorrect email or password. Please check and try again.',
+    };
+  }
+
+  if (
+    code === 'otp_expired' ||
+    lowerMsg.includes('token has expired') ||
+    lowerMsg.includes('otp expired') ||
+    lowerMsg.includes('email link is invalid')
+  ) {
+    return {
+      error:
+        'That verification code or link has expired or was already used. Tap Resend for a fresh one.',
     };
   }
 
@@ -300,59 +312,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setIsNewUser(false);
     }
   }, []);
-
-  const ensureEmailConfirmationFromParams = useCallback(
-    async (params: {
-      url?: string | null;
-      token_hash?: string;
-      type?: string;
-      error?: string;
-      error_description?: string;
-    }) => {
-      if (!isSupabaseConfigured) return;
-
-      if (params.url && !isRecoveryUrl(params.url)) {
-        const res = await createSessionFromUrl(params.url);
-        if (res.isEmailConfirmation) {
-          await supabase.auth.signOut().catch(() => {});
-          await hydrateSessionUser(null);
-          setEmailConfirmationNotice(prev =>
-            prev?.confirmed
-              ? prev
-              : res.error
-                ? { confirmed: false, error: res.error }
-                : { confirmed: true }
-          );
-        }
-        return;
-      }
-
-      if (params.error || params.error_description) {
-        const err = params.error_description || params.error;
-        setEmailConfirmationNotice(prev =>
-          prev?.confirmed ? prev : { confirmed: false, error: err }
-        );
-        return;
-      }
-
-      if (params.token_hash && params.type !== 'recovery') {
-        const res = await establishSessionFromParams({
-          token_hash: params.token_hash,
-          type: params.type === 'email' ? 'email' : 'signup',
-        });
-        await supabase.auth.signOut().catch(() => {});
-        await hydrateSessionUser(null);
-        setEmailConfirmationNotice(prev =>
-          prev?.confirmed
-            ? prev
-            : res.error
-              ? { confirmed: false, error: res.error }
-              : { confirmed: true }
-        );
-      }
-    },
-    [hydrateSessionUser]
-  );
 
   const ensureRecoverySessionFromParams = useCallback(
     async (params: {
@@ -484,7 +443,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       if (isEmailConfirmation || isEmailConfirmationUrl(rawUrl)) {
-        await supabase.auth.signOut().catch(() => {});
+        if (activeUserIdRef.current !== null) {
+          await supabase.auth.signOut().catch(() => {});
+        }
         await hydrateSessionUser(null);
         setEmailConfirmationNotice(prev =>
           prev?.confirmed
@@ -621,6 +582,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const cleanName = name.trim();
     const cleanEmail = email.trim();
     pendingResetMemoryRef.current = false;
+    setEmailConfirmationNotice(null);
     await clearPendingPasswordReset();
 
     const { data, error } = await supabase.auth.signUp({
@@ -713,6 +675,41 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return { error: null };
   };
 
+  const verifySignupOtp = async (
+    email: string,
+    token: string
+  ): Promise<AuthActionResult> => {
+    if (!isSupabaseConfigured) {
+      return { error: 'Supabase URL or key is missing in your .env file.' };
+    }
+
+    const cleanEmail = email.trim();
+    const cleanToken = token.replace(/\s+/g, '').trim();
+    if (!cleanEmail) {
+      return { error: 'Enter your email address first.' };
+    }
+    if (cleanToken.length < 6) {
+      return { error: 'Enter the 6-digit verification code from your email.' };
+    }
+
+    const { error } = await supabase.auth.verifyOtp({
+      email: cleanEmail,
+      token: cleanToken,
+      type: 'signup',
+    });
+
+    if (error) {
+      return formatSupabaseAuthError(error);
+    }
+
+    pendingResetMemoryRef.current = false;
+    await clearPendingPasswordReset();
+    await supabase.auth.signOut().catch(() => {});
+    await hydrateSessionUser(null);
+    setEmailConfirmationNotice({ confirmed: true });
+    return { error: null };
+  };
+
   const signInWithGoogle = async (): Promise<AuthActionResult> => {
     if (!isSupabaseConfigured) {
       return { error: 'Supabase URL or key is missing in your .env file.' };
@@ -773,6 +770,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return { error: 'Supabase URL or key is missing in your .env file.' };
     }
 
+    setEmailConfirmationNotice(null);
     const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
       redirectTo: Linking.createURL('reset'),
     });
@@ -783,6 +781,53 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     pendingResetMemoryRef.current = true;
     await markPendingPasswordReset();
+    return { error: null };
+  };
+
+  const verifyRecoveryOtpAndUpdatePassword = async (
+    email: string,
+    token: string,
+    newPassword: string
+  ): Promise<AuthActionResult> => {
+    if (!isSupabaseConfigured) {
+      return { error: 'Supabase URL or key is missing in your .env file.' };
+    }
+
+    const cleanEmail = email.trim();
+    const cleanToken = token.replace(/\s+/g, '').trim();
+    if (!cleanEmail) {
+      return { error: 'Enter your registered email address.' };
+    }
+    if (cleanToken.length < 6) {
+      return { error: 'Enter the 6-digit verification code from your email.' };
+    }
+
+    const { error: verifyError } = await supabase.auth.verifyOtp({
+      email: cleanEmail,
+      token: cleanToken,
+      type: 'recovery',
+    });
+
+    if (verifyError) {
+      return formatSupabaseAuthError(verifyError);
+    }
+
+    const { error: updateError } = await supabase.auth.updateUser({
+      password: newPassword,
+    });
+
+    if (updateError) {
+      return formatSupabaseAuthError(updateError);
+    }
+
+    pendingResetMemoryRef.current = false;
+    await clearPendingPasswordReset();
+    pendingRecoveryRef.current = false;
+    setIsPasswordRecovery(false);
+    setRecoveryLinkError(null);
+    Linking.clearInitialURL();
+    await supabase.auth.signOut().catch(() => {});
+    await hydrateSessionUser(null);
     return { error: null };
   };
 
@@ -912,12 +957,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         ensureRecoverySessionFromParams,
         emailConfirmationNotice,
         clearEmailConfirmationNotice,
-        ensureEmailConfirmationFromParams,
         signIn,
         signUp,
         resendConfirmationEmail,
+        verifySignupOtp,
         signInWithGoogle,
         sendPasswordReset,
+        verifyRecoveryOtpAndUpdatePassword,
         updatePassword,
         cancelPasswordRecovery,
         signOut,

@@ -13,7 +13,6 @@ import { Colors, Fonts, Radii, Shadows } from '@/constants/theme';
 import { useAuth } from '@/context/AuthContext';
 import { useAuthKeyboardScroll } from '@/hooks/useAuthKeyboardScroll';
 import { validateEmail, validatePassword } from '@/utils/authValidation';
-import * as Linking from 'expo-linking';
 import { router, useLocalSearchParams } from 'expo-router';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -29,22 +28,10 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function SignInScreen() {
-  const {
-    pendingEmail,
-    confirmSent,
-    passwordReset,
-    token_hash,
-    type,
-    error,
-    error_description,
-  } = useLocalSearchParams<{
+  const { pendingEmail, confirmSent, passwordReset } = useLocalSearchParams<{
     pendingEmail?: string;
     confirmSent?: string;
     passwordReset?: string;
-    token_hash?: string;
-    type?: string;
-    error?: string;
-    error_description?: string;
   }>();
   const initialEmail = typeof pendingEmail === 'string' ? pendingEmail : '';
   const initialConfirmSent = confirmSent === '1';
@@ -56,12 +43,6 @@ export default function SignInScreen() {
       initialEmail={initialEmail}
       initialConfirmSent={initialConfirmSent}
       initialPasswordReset={initialPasswordReset}
-      routeTokenHash={typeof token_hash === 'string' ? token_hash : undefined}
-      routeType={typeof type === 'string' ? type : undefined}
-      routeError={typeof error === 'string' ? error : undefined}
-      routeErrorDescription={
-        typeof error_description === 'string' ? error_description : undefined
-      }
     />
   );
 }
@@ -70,29 +51,20 @@ function SignInContent({
   initialEmail,
   initialConfirmSent,
   initialPasswordReset,
-  routeTokenHash,
-  routeType,
-  routeError,
-  routeErrorDescription,
 }: {
   initialEmail: string;
   initialConfirmSent: boolean;
   initialPasswordReset: boolean;
-  routeTokenHash?: string;
-  routeType?: string;
-  routeError?: string;
-  routeErrorDescription?: string;
 }) {
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
-  const incomingUrl = Linking.useLinkingURL();
   const {
     signIn,
     signInWithGoogle,
     resendConfirmationEmail,
+    verifySignupOtp,
     emailConfirmationNotice,
     clearEmailConfirmationNotice,
-    ensureEmailConfirmationFromParams,
   } = useAuth();
   const { showToast } = useToast();
 
@@ -100,6 +72,9 @@ function SignInContent({
 
   const [email, setEmail] = useState(initialEmail);
   const [password, setPassword] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [showOtpEntry, setShowOtpEntry] = useState(initialConfirmSent);
+  const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [emailError, setEmailError] = useState('');
   const [passwordError, setPasswordError] = useState('');
@@ -126,37 +101,12 @@ function SignInContent({
       return {
         tone: 'info',
         title: 'Confirm Your Email',
-        message: `Confirmation link sent to ${initialEmail}. Open it in your inbox before signing in (also check Spam).`,
+        message: `We sent a 6-digit verification code to ${initialEmail}. Enter it below (or open the email link) before signing in.`,
         resendTargetEmail: initialEmail,
       };
     }
     return null;
   });
-
-  useEffect(() => {
-    if (
-      !incomingUrl &&
-      !routeTokenHash &&
-      !routeError &&
-      !routeErrorDescription
-    ) {
-      return;
-    }
-    void ensureEmailConfirmationFromParams({
-      url: incomingUrl,
-      token_hash: routeTokenHash,
-      type: routeType,
-      error: routeError,
-      error_description: routeErrorDescription,
-    });
-  }, [
-    ensureEmailConfirmationFromParams,
-    incomingUrl,
-    routeError,
-    routeErrorDescription,
-    routeTokenHash,
-    routeType,
-  ]);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -205,13 +155,53 @@ function SignInContent({
     }
 
     setResendCooldown(60);
+    setShowOtpEntry(true);
     setAuthBanner({
       tone: 'success',
-      title: 'Confirmation Email Sent',
-      message: `A fresh verification link was sent to ${targetEmail}. Check your inbox and Spam folder.`,
+      title: 'Verification Email Sent',
+      message: `A fresh 6-digit verification code was sent to ${targetEmail}. Check your inbox and Spam folder.`,
       resendTargetEmail: targetEmail,
     });
     showToast('Verification email resent!');
+  };
+
+  const handleVerifySignupOtp = async () => {
+    const cleanEmail = email.trim();
+    const cleanOtp = otpCode.replace(/\s+/g, '').trim();
+    if (!cleanEmail) {
+      setEmailError('Email address is required.');
+      return;
+    }
+    if (cleanOtp.length < 6) {
+      setAuthBanner({
+        tone: 'error',
+        title: 'Invalid Code',
+        message: 'Please enter the 6-digit code from your confirmation email.',
+        resendTargetEmail: cleanEmail,
+      });
+      return;
+    }
+    if (isVerifyingOtp) return;
+
+    Keyboard.dismiss();
+    setAuthBanner(null);
+    setIsVerifyingOtp(true);
+    const res = await verifySignupOtp(cleanEmail, cleanOtp);
+    setIsVerifyingOtp(false);
+
+    if (res.error) {
+      setAuthBanner({
+        tone: 'error',
+        title: 'Verification Failed',
+        message: res.error,
+        resendTargetEmail: cleanEmail,
+      });
+      return;
+    }
+
+    setOtpCode('');
+    setShowOtpEntry(false);
+    showToast('Email verified! You can sign in now.');
   };
 
   const handleSignIn = async () => {
@@ -236,6 +226,9 @@ function SignInContent({
     setIsSubmitting(false);
 
     if (result.error) {
+      if (result.emailNotConfirmed) {
+        setShowOtpEntry(true);
+      }
       setAuthBanner({
         tone: result.rateLimited ? 'warning' : 'error',
         title: result.emailNotConfirmed
@@ -446,7 +439,10 @@ function SignInContent({
             {/* Forgot Password Link */}
             <TouchableOpacity
               style={styles.forgotButton}
-              onPress={() => router.push('/(auth)/forgot' as any)}>
+              onPress={() => {
+                clearEmailConfirmationNotice();
+                router.push('/(auth)/forgot' as any);
+              }}>
               <Text style={styles.forgotText}>Forgot password?</Text>
             </TouchableOpacity>
 
@@ -460,8 +456,8 @@ function SignInContent({
                     ? isResending
                       ? 'Sending...'
                       : resendCooldown > 0
-                        ? `Resend email (${resendCooldown}s)`
-                        : 'Resend confirmation email'
+                        ? `Resend code (${resendCooldown}s)`
+                        : 'Resend verification email'
                     : undefined
                 }
                 actionDisabled={isResending || resendCooldown > 0}
@@ -474,6 +470,39 @@ function SignInContent({
                     : undefined
                 }
               />
+            )}
+
+            {showOtpEntry && !emailConfirmationNotice?.confirmed && (
+              <View style={styles.otpVerifyCard}>
+                <Text style={styles.otpVerifyLabel}>
+                  6-digit email verification code
+                </Text>
+                <View style={styles.otpVerifyRow}>
+                  <TextInput
+                    style={styles.otpInput}
+                    placeholder="123456"
+                    placeholderTextColor={Colors.ink400}
+                    keyboardType="number-pad"
+                    maxLength={8}
+                    value={otpCode}
+                    onChangeText={t => setOtpCode(t.replace(/[^0-9]/g, ''))}
+                    onSubmitEditing={handleVerifySignupOtp}
+                    returnKeyType="done"
+                  />
+                  <TouchableOpacity
+                    style={[
+                      styles.otpVerifyButton,
+                      (isVerifyingOtp || otpCode.length < 6) && { opacity: 0.6 },
+                    ]}
+                    onPress={handleVerifySignupOtp}
+                    disabled={isVerifyingOtp}
+                    activeOpacity={0.85}>
+                    <Text style={styles.otpVerifyButtonText}>
+                      {isVerifyingOtp ? 'Checking...' : 'Verify'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
             )}
 
             {/* Sign In Primary Button */}
@@ -524,7 +553,10 @@ function SignInContent({
               ]}>
               <Text style={styles.switchText}>New to Medi Family? </Text>
               <TouchableOpacity
-                onPress={() => router.push('/(auth)/signup' as any)}>
+                onPress={() => {
+                  clearEmailConfirmationNotice();
+                  router.push('/(auth)/signup' as any);
+                }}>
                 <Text style={styles.switchLink}>Create an account</Text>
               </TouchableOpacity>
             </View>
@@ -705,5 +737,50 @@ const styles = StyleSheet.create({
     fontFamily: Fonts.sansBold,
     fontSize: 13,
     color: Colors.terracotta,
+  },
+  otpVerifyCard: {
+    backgroundColor: Colors.sand50,
+    borderWidth: 1,
+    borderColor: Colors.borderSubtle,
+    borderRadius: Radii.md,
+    padding: 10,
+    marginBottom: 12,
+  },
+  otpVerifyLabel: {
+    fontFamily: Fonts.sansSemiBold,
+    fontSize: 12,
+    color: Colors.ink800,
+    marginBottom: 6,
+  },
+  otpVerifyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  otpInput: {
+    flex: 1,
+    height: 40,
+    backgroundColor: Colors.paper,
+    borderWidth: 1.5,
+    borderColor: Colors.borderSubtle,
+    borderRadius: Radii.sm,
+    paddingHorizontal: 12,
+    fontFamily: Fonts.sansBold,
+    fontSize: 15,
+    letterSpacing: 3,
+    color: Colors.ink900,
+  },
+  otpVerifyButton: {
+    height: 40,
+    paddingHorizontal: 16,
+    borderRadius: Radii.sm,
+    backgroundColor: Colors.terracotta,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  otpVerifyButtonText: {
+    fontFamily: Fonts.sansBold,
+    fontSize: 13,
+    color: '#ffffff',
   },
 });
