@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useCallback, useState, useRef, useEffect } from 'react';
 import {
   View,
   Text,
@@ -11,10 +11,9 @@ import {
   Keyboard,
   LayoutChangeEvent,
 } from 'react-native';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '@/context/AuthContext';
-import { useHealthChat } from '@/context/HealthChatContext';
 import {
   UserIcon,
   MailIcon,
@@ -37,8 +36,12 @@ import {
 
 export default function SignUpScreen() {
   const insets = useSafeAreaInsets();
-  const { signUp, signInWithGoogle } = useAuth();
-  const { updatePrimaryMemberVitals } = useHealthChat();
+  const {
+    signUp,
+    signInWithGoogle,
+    resendConfirmationEmail,
+    clearEmailConfirmationNotice,
+  } = useAuth();
   const { showToast } = useToast();
 
   const scrollViewRef = useRef<React.ElementRef<typeof ScrollView>>(null);
@@ -60,12 +63,32 @@ export default function SignUpScreen() {
   const [passwordTouched, setPasswordTouched] = useState(false);
   const [keyboardExtraPadding, setKeyboardExtraPadding] = useState(0);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [pendingConfirmEmail, setPendingConfirmEmail] = useState('');
+  const [isResending, setIsResending] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
   const [authBanner, setAuthBanner] = useState<{
     tone: AuthBannerTone;
     title: string;
     message: string;
     showSignInAction?: boolean;
   } | null>(null);
+
+  useFocusEffect(
+    useCallback(() => {
+      clearEmailConfirmationNotice();
+      return () => {
+        setAuthBanner(null);
+      };
+    }, [clearEmailConfirmationNotice])
+  );
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setResendCooldown(prev => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [resendCooldown]);
 
   useEffect(() => {
     const showEvent =
@@ -148,7 +171,7 @@ export default function SignUpScreen() {
       setAuthBanner({
         tone: result.rateLimited ? 'warning' : 'error',
         title: result.rateLimited
-          ? 'Email Rate Limit Reached'
+          ? 'Too Many Requests'
           : result.userAlreadyExists
             ? 'Account Already Exists'
             : 'Could Not Create Account',
@@ -158,22 +181,15 @@ export default function SignUpScreen() {
       return;
     }
 
-    await updatePrimaryMemberVitals({
-      n: cleanName.split(' ')[0] || 'Me',
-      photo: undefined,
-      age: '',
-      height: '',
-      weight: '',
-      bloodGroup: '',
-      existingDiseases: '',
-    });
-
     if (result.needsEmailConfirmation) {
-      showToast('Check your email to confirm your account.');
-      router.replace({
-        pathname: '/(auth)/signin',
-        params: { pendingEmail: cleanEmail, confirmSent: '1' },
-      } as any);
+      setPendingConfirmEmail(cleanEmail);
+      setResendCooldown(60);
+      setAuthBanner({
+        tone: 'success',
+        title: 'Confirmation Email Sent',
+        message: `We sent a confirmation link to ${cleanEmail}. Open that link in your email to verify your account, then sign in.`,
+      });
+      showToast('Check your inbox to confirm your email.');
       return;
     }
 
@@ -181,12 +197,36 @@ export default function SignUpScreen() {
     router.replace('/');
   };
 
+  const handleResendConfirmation = async () => {
+    if (!pendingConfirmEmail || isResending || resendCooldown > 0) return;
+    setIsResending(true);
+    const res = await resendConfirmationEmail(pendingConfirmEmail);
+    setIsResending(false);
+
+    if (res.error) {
+      setAuthBanner({
+        tone: res.rateLimited ? 'warning' : 'error',
+        title: res.rateLimited ? 'Too Many Requests' : 'Could Not Resend Email',
+        message: res.error,
+      });
+      return;
+    }
+
+    setResendCooldown(60);
+    setAuthBanner({
+      tone: 'success',
+      title: 'Confirmation Email Resent',
+      message: `A fresh confirmation link was sent to ${pendingConfirmEmail}. Check your inbox and Spam folder.`,
+    });
+    showToast('Confirmation email resent!');
+  };
+
   const handleGoogleSignUp = async () => {
     if (isSubmitting) return;
     Keyboard.dismiss();
     setAuthBanner(null);
     setIsSubmitting(true);
-    const { error, cancelled } = await signInWithGoogle();
+    const { error, cancelled } = await signInWithGoogle('signup');
     setIsSubmitting(false);
 
     if (error) {
@@ -236,7 +276,72 @@ export default function SignUpScreen() {
             },
           ]}>
           <View style={styles.sheetInner}>
-            {/* Full Name */}
+            {pendingConfirmEmail ? (
+              <View style={styles.confirmInboxCard}>
+                <View style={styles.confirmIconCircle}>
+                  <MailIcon size={24} color={Colors.terracotta} />
+                </View>
+                <Text style={styles.confirmTitle}>Check your inbox</Text>
+                <Text style={styles.confirmSubtitle}>
+                  We sent a verification link to{' '}
+                  <Text style={styles.confirmEmailText}>
+                    {pendingConfirmEmail}
+                  </Text>
+                  . Tap the link in that email to verify your account, then sign
+                  in.
+                </Text>
+
+                {Boolean(authBanner) && authBanner && (
+                  <AuthStatusBanner
+                    tone={authBanner.tone}
+                    title={authBanner.title}
+                    message={authBanner.message}
+                  />
+                )}
+
+                <TouchableOpacity
+                  style={styles.primaryButton}
+                  onPress={() =>
+                    router.replace({
+                      pathname: '/(auth)/signin',
+                      params: { pendingEmail: pendingConfirmEmail },
+                    } as any)
+                  }
+                  activeOpacity={0.85}>
+                  <Text style={styles.primaryButtonText}>Go to Sign In</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[
+                    styles.secondaryButton,
+                    (isResending || resendCooldown > 0) && { opacity: 0.6 },
+                  ]}
+                  onPress={handleResendConfirmation}
+                  disabled={isResending || resendCooldown > 0}
+                  activeOpacity={0.8}>
+                  <Text style={styles.secondaryButtonText}>
+                    {isResending
+                      ? 'Sending...'
+                      : resendCooldown > 0
+                        ? `Resend link (${resendCooldown}s)`
+                        : 'Resend confirmation email'}
+                  </Text>
+                </TouchableOpacity>
+
+                <View style={styles.switchRow}>
+                  <Text style={styles.switchText}>Wrong address? </Text>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setPendingConfirmEmail('');
+                      setAuthBanner(null);
+                    }}>
+                    <Text style={styles.switchLink}>Use a different email</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ) : (
+              <>
+                {/* Full Name */}
             <View style={styles.fieldGroup}>
               <Text style={styles.fieldLabel}>Full Name</Text>
               <View
@@ -462,6 +567,8 @@ export default function SignUpScreen() {
                 <Text style={styles.switchLink}>Sign in</Text>
               </TouchableOpacity>
             </View>
+              </>
+            )}
           </View>
         </View>
       </ScrollView>
@@ -621,5 +728,52 @@ const styles = StyleSheet.create({
     fontFamily: Fonts.sansBold,
     fontSize: 13,
     color: Colors.terracotta,
+  },
+  confirmInboxCard: {
+    paddingTop: 6,
+  },
+  confirmIconCircle: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: Colors.terracottaSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    alignSelf: 'center',
+    marginBottom: 14,
+  },
+  confirmTitle: {
+    fontFamily: Fonts.displayBold,
+    fontSize: 22,
+    color: Colors.ink900,
+    textAlign: 'center',
+    marginBottom: 8,
+  },
+  confirmSubtitle: {
+    fontFamily: Fonts.sans,
+    fontSize: 13.5,
+    lineHeight: 20,
+    color: Colors.ink600,
+    textAlign: 'center',
+    marginBottom: 16,
+  },
+  confirmEmailText: {
+    fontFamily: Fonts.sansSemiBold,
+    color: Colors.ink900,
+  },
+  secondaryButton: {
+    marginTop: 10,
+    backgroundColor: '#ffffff',
+    borderWidth: 1.5,
+    borderColor: Colors.borderSubtle,
+    borderRadius: Radii.md,
+    paddingVertical: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  secondaryButtonText: {
+    fontFamily: Fonts.sansSemiBold,
+    fontSize: 14,
+    color: Colors.ink800,
   },
 });

@@ -4,6 +4,7 @@ import React, {
   useState,
   useEffect,
   useMemo,
+  useRef,
   ReactNode,
 } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -109,19 +110,36 @@ const HealthChatContext = createContext<HealthChatContextType>({
 });
 
 export function HealthChatProvider({ children }: { children: ReactNode }) {
-  const { user } = useAuth();
+  const { user, userId } = useAuth();
   const [rawMembers, setRawMembers] = useState<FamilyMember[]>(INITIAL_MEMBERS);
   const [activePatientIndex, setActivePatientIndex] = useState<number>(0);
   const [chats, setChats] = useState<ChatSession[]>(INITIAL_CHATS);
   const [currentChatId, setCurrentChatId] = useState<number | null>(null);
   const [isAiTyping, setIsAiTyping] = useState<boolean>(false);
+  const activeUserIdRef = useRef<string | null>(userId);
+
+  const chatsKey = userId ? `${CHATS_STORAGE_KEY}_${userId}` : null;
+  const membersKey = userId ? `${MEMBERS_STORAGE_KEY}_${userId}` : null;
 
   useEffect(() => {
+    activeUserIdRef.current = userId;
+    let active = true;
     async function loadData() {
+      if (!chatsKey || !membersKey) {
+        if (active) {
+          setChats(INITIAL_CHATS);
+          setRawMembers(INITIAL_MEMBERS);
+          setCurrentChatId(null);
+          setActivePatientIndex(0);
+          setIsAiTyping(false);
+        }
+        return;
+      }
+
       try {
         const [storedChats, storedMembers, alreadyPurged] = await Promise.all([
-          AsyncStorage.getItem(CHATS_STORAGE_KEY),
-          AsyncStorage.getItem(MEMBERS_STORAGE_KEY),
+          AsyncStorage.getItem(chatsKey),
+          AsyncStorage.getItem(membersKey),
           AsyncStorage.getItem(DUMMY_PURGE_KEY),
         ]);
 
@@ -139,20 +157,26 @@ export function HealthChatProvider({ children }: { children: ReactNode }) {
             parsedMembers = INITIAL_MEMBERS;
           }
           await Promise.all([
-            AsyncStorage.setItem(CHATS_STORAGE_KEY, JSON.stringify(parsedChats)),
-            AsyncStorage.setItem(MEMBERS_STORAGE_KEY, JSON.stringify(parsedMembers)),
+            AsyncStorage.setItem(chatsKey, JSON.stringify(parsedChats)),
+            AsyncStorage.setItem(membersKey, JSON.stringify(parsedMembers)),
             AsyncStorage.setItem(DUMMY_PURGE_KEY, 'true'),
           ]);
         }
 
+        if (!active) return;
         setChats(parsedChats);
         setRawMembers(parsedMembers.length > 0 ? parsedMembers : INITIAL_MEMBERS);
+        setCurrentChatId(null);
+        setActivePatientIndex(0);
       } catch (e) {
         console.error('Failed to load chat/member state', e);
       }
     }
     loadData();
-  }, []);
+    return () => {
+      active = false;
+    };
+  }, [chatsKey, membersKey, userId]);
 
   const members = useMemo<FamilyMember[]>(() => {
     const baseList = rawMembers.length > 0 ? rawMembers : INITIAL_MEMBERS;
@@ -175,12 +199,16 @@ export function HealthChatProvider({ children }: { children: ReactNode }) {
 
   const saveChats = async (newChats: ChatSession[]) => {
     setChats(newChats);
-    await AsyncStorage.setItem(CHATS_STORAGE_KEY, JSON.stringify(newChats));
+    if (chatsKey) {
+      await AsyncStorage.setItem(chatsKey, JSON.stringify(newChats));
+    }
   };
 
   const saveMembers = async (newMembers: FamilyMember[]) => {
     setRawMembers(newMembers);
-    await AsyncStorage.setItem(MEMBERS_STORAGE_KEY, JSON.stringify(newMembers));
+    if (membersKey) {
+      await AsyncStorage.setItem(membersKey, JSON.stringify(newMembers));
+    }
   };
 
   const currentChat = chats.find(c => c.id === currentChatId) || null;
@@ -258,9 +286,15 @@ export function HealthChatProvider({ children }: { children: ReactNode }) {
 
     await saveChats(updatedChats);
     setIsAiTyping(true);
+    const replyUserId = userId;
+    const replyChatsKey = chatsKey;
 
     // Simulate AI clinical reasoning latency (~850ms)
     setTimeout(async () => {
+      if (activeUserIdRef.current !== replyUserId) {
+        setIsAiTyping(false);
+        return;
+      }
       const triage = processClinicalTriage(cleanText, attachment);
 
       const aiMessage: Message = {
@@ -282,7 +316,9 @@ export function HealthChatProvider({ children }: { children: ReactNode }) {
           }
           return c;
         });
-        AsyncStorage.setItem(CHATS_STORAGE_KEY, JSON.stringify(next));
+        if (replyChatsKey) {
+          AsyncStorage.setItem(replyChatsKey, JSON.stringify(next));
+        }
         return next;
       });
 

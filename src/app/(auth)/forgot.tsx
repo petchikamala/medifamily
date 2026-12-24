@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   View,
   Text,
@@ -9,7 +9,7 @@ import {
   Keyboard,
   Animated,
 } from 'react-native';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MailIcon } from '@/components/common/SvgIcons';
 import { AuthHeader } from '@/components/auth/AuthHeader';
@@ -46,6 +46,14 @@ export default function ForgotPasswordScreen() {
   );
   const baseBottomPadding = getSafeBottomPadding(insets.bottom);
 
+  useFocusEffect(
+    useCallback(() => {
+      return () => {
+        setAuthBanner(null);
+      };
+    }, [])
+  );
+
   const handleSendReset = async () => {
     const cleanEmail = email.trim();
     const nextEmailErr = validateEmail(cleanEmail);
@@ -66,19 +74,20 @@ export default function ForgotPasswordScreen() {
     if (result.error) {
       setAuthBanner({
         tone: result.rateLimited ? 'warning' : 'error',
-        title: result.rateLimited ? 'Email Rate Limit Reached' : 'Reset Failed',
+        title: result.rateLimited
+          ? 'Too Many Requests'
+          : 'Could Not Send Reset Link',
         message: result.error,
       });
       return;
     }
 
-    showToast(
-      `Verification code sent to ${cleanEmail}! Check your email and enter the 6-digit code.`
-    );
-    router.push({
-      pathname: '/(auth)/reset',
-      params: { sentEmail: cleanEmail },
-    } as any);
+    setAuthBanner({
+      tone: 'success',
+      title: 'Reset Link Dispatched',
+      message: `We sent a password reset link to ${cleanEmail}. Open the link in that email to set a new password.`,
+    });
+    showToast(`Reset link dispatched to ${cleanEmail}!`);
   };
 
   return (

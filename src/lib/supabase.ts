@@ -2,6 +2,20 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient, Session } from '@supabase/supabase-js';
 import Constants from 'expo-constants';
 import { AppState, Platform } from 'react-native';
+import {
+  classifyAuthDeepLink,
+  hasAuthCredentialsInUrl,
+  isEmailConfirmationUrl,
+  isExplicitSignupConfirmationUrl,
+  isRecoveryUrl,
+} from '@/lib/authDeepLink';
+
+export {
+  hasAuthCredentialsInUrl,
+  isEmailConfirmationUrl,
+  isExplicitSignupConfirmationUrl,
+  isRecoveryUrl,
+};
 
 const expoExtra = (Constants.expoConfig?.extra ?? {}) as {
   supabaseUrl?: string;
@@ -44,62 +58,6 @@ if (Platform.OS !== 'web') {
       supabase.auth.stopAutoRefresh();
     }
   });
-}
-
-function parseAuthParamsFromUrl(url: string): Record<string, string> {
-  const result: Record<string, string> = {};
-
-  const collect = (raw: string) => {
-    if (!raw) return;
-    const sp = new URLSearchParams(raw);
-    sp.forEach((value, key) => {
-      result[key] = value;
-    });
-  };
-
-  try {
-    const parsed = new URL(url);
-    collect(parsed.search.replace(/^\?/, ''));
-    collect(parsed.hash.replace(/^#/, ''));
-  } catch {
-    const hashIdx = url.indexOf('#');
-    const queryIdx = url.indexOf('?');
-    if (queryIdx !== -1) {
-      const end = hashIdx > queryIdx ? hashIdx : url.length;
-      collect(url.slice(queryIdx + 1, end));
-    }
-    if (hashIdx !== -1) {
-      collect(url.slice(hashIdx + 1));
-    }
-  }
-
-  return result;
-}
-
-export function isRecoveryUrl(url: string): boolean {
-  const params = parseAuthParamsFromUrl(url);
-  if (params.type === 'recovery') return true;
-  return /(?:^|[:/])reset(?:[/?#]|$)/i.test(url);
-}
-
-export function isExplicitSignupConfirmationUrl(url: string): boolean {
-  if (!url) return false;
-  const params = parseAuthParamsFromUrl(url);
-  return params.type === 'signup' || params.type === 'email';
-}
-
-export function hasAuthCredentialsInUrl(url: string): boolean {
-  if (!url) return false;
-  const params = parseAuthParamsFromUrl(url);
-  return Boolean(
-    params.code || (params.access_token && params.refresh_token)
-  );
-}
-
-export function isEmailConfirmationUrl(url: string): boolean {
-  if (!url || isRecoveryUrl(url)) return false;
-  if (isExplicitSignupConfirmationUrl(url)) return true;
-  return /(?:^|[:/])signin(?:[/?#]|$)/i.test(url);
 }
 
 const codeExchangeResults = new Map<
@@ -191,30 +149,25 @@ export async function establishSessionFromParams(params: {
  */
 export async function createSessionFromUrl(
   url: string,
-  options?: { forceRecoveryIfAuthCode?: boolean }
+  options?: { forceRecoveryIfAuthCode?: boolean; oauthInProgress?: boolean }
 ): Promise<{
   session: Session | null;
   isRecovery: boolean;
   isEmailConfirmation: boolean;
+  isExpiredOrUsed: boolean;
   error: string | null;
 }> {
-  const params = parseAuthParamsFromUrl(url);
-  const errorDesc = params.error_description || params.error;
-  const explicitRecovery = isRecoveryUrl(url);
-  const explicitSignup = isExplicitSignupConfirmationUrl(url);
-  const recoverFallback =
-    Boolean(options?.forceRecoveryIfAuthCode) &&
-    !explicitSignup &&
-    (hasAuthCredentialsInUrl(url) || Boolean(params.token_hash));
-  const isRecovery = explicitRecovery || recoverFallback;
-  const isEmailConfirmation = !isRecovery && isEmailConfirmationUrl(url);
+  const parsed = classifyAuthDeepLink(url, options);
+  const isRecovery = parsed.kind === 'recovery';
+  const isEmailConfirmation = parsed.kind === 'email_confirmation';
 
-  if (errorDesc) {
+  if (parsed.error) {
     return {
       session: null,
       isRecovery,
       isEmailConfirmation,
-      error: errorDesc,
+      isExpiredOrUsed: parsed.isExpiredOrUsed,
+      error: parsed.error,
     };
   }
 
@@ -223,15 +176,17 @@ export async function createSessionFromUrl(
       session: null,
       isRecovery: false,
       isEmailConfirmation: true,
+      isExpiredOrUsed: false,
       error: null,
     };
   }
 
-  const { session, error } = await establishSessionFromParams(params);
+  const { session, error } = await establishSessionFromParams(parsed.params);
   return {
     session,
     isRecovery,
     isEmailConfirmation: false,
+    isExpiredOrUsed: parsed.isExpiredOrUsed,
     error,
   };
 }

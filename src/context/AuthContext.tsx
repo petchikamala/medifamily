@@ -13,12 +13,16 @@ import {
 } from 'react';
 import { AppState } from 'react-native';
 import {
-  createSessionFromUrl,
-  establishSessionFromParams,
   hasAuthCredentialsInUrl,
   isEmailConfirmationUrl,
+  isExplicitOAuthUrl,
   isExplicitSignupConfirmationUrl,
+  isExpiredOrInvalidAuthError,
   isRecoveryUrl,
+} from '@/lib/authDeepLink';
+import {
+  createSessionFromUrl,
+  establishSessionFromParams,
   isSupabaseConfigured,
   supabase,
 } from '@/lib/supabase';
@@ -66,10 +70,12 @@ export interface AuthActionResult {
 export interface EmailConfirmationNotice {
   confirmed: boolean;
   error?: string;
+  isExpiredOrUsed?: boolean;
 }
 
 interface AuthContextType {
   user: UserProfile;
+  userId: string | null;
   isAuthenticated: boolean;
   isNewUser: boolean;
   isLoading: boolean;
@@ -92,18 +98,13 @@ interface AuthContextType {
   signUp: (
     name: string,
     email: string,
-    password: string,
-    vitals?: Partial<UserProfile>
+    password: string
   ) => Promise<AuthActionResult>;
   resendConfirmationEmail: (email: string) => Promise<AuthActionResult>;
-  verifySignupOtp: (email: string, token: string) => Promise<AuthActionResult>;
-  signInWithGoogle: () => Promise<AuthActionResult>;
-  sendPasswordReset: (email: string) => Promise<AuthActionResult>;
-  verifyRecoveryOtpAndUpdatePassword: (
-    email: string,
-    token: string,
-    newPassword: string
+  signInWithGoogle: (
+    originScreen?: 'signin' | 'signup'
   ) => Promise<AuthActionResult>;
+  sendPasswordReset: (email: string) => Promise<AuthActionResult>;
   updatePassword: (newPassword: string) => Promise<AuthActionResult>;
   cancelPasswordRecovery: () => Promise<void>;
   signOut: () => Promise<void>;
@@ -127,6 +128,7 @@ const DEFAULT_USER: UserProfile = {
 
 const AuthContext = createContext<AuthContextType>({
   user: DEFAULT_USER,
+  userId: null,
   isAuthenticated: false,
   isNewUser: false,
   isLoading: true,
@@ -142,10 +144,8 @@ const AuthContext = createContext<AuthContextType>({
   signIn: async () => ({ error: null }),
   signUp: async () => ({ error: null }),
   resendConfirmationEmail: async () => ({ error: null }),
-  verifySignupOtp: async () => ({ error: null }),
   signInWithGoogle: async () => ({ error: null }),
   sendPasswordReset: async () => ({ error: null }),
-  verifyRecoveryOtpAndUpdatePassword: async () => ({ error: null }),
   updatePassword: async () => ({ error: null }),
   cancelPasswordRecovery: async () => {},
   signOut: async () => {},
@@ -170,7 +170,7 @@ function formatSupabaseAuthError(err: {
   ) {
     return {
       error:
-        'Email rate limit exceeded (Supabase default email service allows max 2 emails/hour). Wait before retrying, or set up Custom SMTP / disable Confirm email in Supabase Auth while testing.',
+        'Too many email requests right now. Please wait a few minutes before trying again.',
       rateLimited: true,
     };
   }
@@ -178,7 +178,7 @@ function formatSupabaseAuthError(err: {
   if (code === 'email_not_confirmed' || lowerMsg.includes('email not confirmed')) {
     return {
       error:
-        'Your email address is not verified yet. Open the confirmation link sent to your inbox, or tap Resend below.',
+        'Your email is not confirmed yet. Open the confirmation link in your inbox, or resend it below.',
       emailNotConfirmed: true,
     };
   }
@@ -190,7 +190,7 @@ function formatSupabaseAuthError(err: {
   ) {
     return {
       error:
-        'An account with this email already exists. Please sign in or reset your password.',
+        'An account with this email already exists. Please sign in instead.',
       userAlreadyExists: true,
     };
   }
@@ -212,7 +212,7 @@ function formatSupabaseAuthError(err: {
   ) {
     return {
       error:
-        'That verification code or link has expired or was already used. Tap Resend for a fresh one.',
+        'This link has expired or was already used. Please request a new link.',
     };
   }
 
@@ -254,6 +254,7 @@ function buildProfileFromSupabaseUser(
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserProfile>(DEFAULT_USER);
+  const [userId, setUserId] = useState<string | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [isNewUser, setIsNewUser] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -266,21 +267,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const activeUserIdRef = useRef<string | null>(null);
   const pendingRecoveryRef = useRef<boolean>(false);
   const pendingResetMemoryRef = useRef<boolean>(false);
+  const oauthInProgressRef = useRef<boolean>(false);
   const lastProcessedUrlRef = useRef<string | null>(null);
   const mountedRef = useRef<boolean>(true);
   const liveLinkingUrl = Linking.useLinkingURL();
 
   const clearRecoveryLinkError = useCallback(() => {
     setRecoveryLinkError(null);
+    Linking.clearInitialURL();
   }, []);
 
   const clearEmailConfirmationNotice = useCallback(() => {
     setEmailConfirmationNotice(null);
+    Linking.clearInitialURL();
   }, []);
 
   const hydrateSessionUser = useCallback(async (session: Session | null) => {
     if (!session?.user) {
       activeUserIdRef.current = null;
+      setUserId(null);
       setUser(DEFAULT_USER);
       setIsAuthenticated(false);
       setIsNewUser(false);
@@ -289,6 +294,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const authUser = session.user;
     activeUserIdRef.current = authUser.id;
+    setUserId(authUser.id);
 
     try {
       const [rawProfile, rawTourDone] = await Promise.all([
@@ -327,7 +333,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (!isSupabaseConfigured) {
         return {
           hasSession: false,
-          error: 'Supabase URL or key is missing in your .env file.',
+          error: 'Authentication service is temporarily unavailable. Please try again later.',
         };
       }
 
@@ -402,8 +408,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       lastProcessedUrlRef.current = rawUrl;
 
-      const explicitRecovery = isRecoveryUrl(rawUrl);
+      const oauthUrl = oauthInProgressRef.current || isExplicitOAuthUrl(rawUrl);
+      const explicitRecovery = !oauthUrl && isRecoveryUrl(rawUrl);
       const syncFallback =
+        !oauthUrl &&
         pendingResetMemoryRef.current &&
         hasAuthCredentialsInUrl(rawUrl) &&
         !isExplicitSignupConfirmationUrl(rawUrl);
@@ -416,8 +424,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      const recentReset = await hasRecentPendingPasswordReset();
+      const recentReset = !oauthUrl && (await hasRecentPendingPasswordReset());
       const fallbackRecovery =
+        !oauthUrl &&
         (pendingResetMemoryRef.current || recentReset) &&
         hasAuthCredentialsInUrl(rawUrl) &&
         !isExplicitSignupConfirmationUrl(rawUrl);
@@ -427,9 +436,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setIsPasswordRecovery(true);
       }
 
-      const { session, isRecovery, isEmailConfirmation, error } =
+      const { session, isRecovery, isEmailConfirmation, isExpiredOrUsed, error } =
         await createSessionFromUrl(rawUrl, {
           forceRecoveryIfAuthCode: fallbackRecovery,
+          oauthInProgress: oauthUrl,
         });
       if (!mountedRef.current) return false;
 
@@ -442,19 +452,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return false;
       }
 
-      if (isEmailConfirmation || isEmailConfirmationUrl(rawUrl)) {
+      if (!oauthUrl && (isEmailConfirmation || isEmailConfirmationUrl(rawUrl))) {
+        Linking.clearInitialURL();
         if (activeUserIdRef.current !== null) {
-          await supabase.auth.signOut().catch(() => {});
+          await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
         }
         await hydrateSessionUser(null);
         setEmailConfirmationNotice(prev =>
           prev?.confirmed
             ? prev
             : error
-              ? { confirmed: false, error }
+              ? {
+                  confirmed: false,
+                  error,
+                  isExpiredOrUsed:
+                    isExpiredOrUsed || isExpiredOrInvalidAuthError(null, error),
+                }
               : { confirmed: true }
         );
         return true;
+      }
+
+      if (session) {
+        Linking.clearInitialURL();
+        await hydrateSessionUser(session);
       }
 
       return false;
@@ -518,14 +539,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const appStateSub = AppState.addEventListener('change', state => {
       if (state !== 'active' || !active) return;
-      void (async () => {
-        const resumedUrl =
-          Linking.getLinkingURL() ||
-          (await Linking.getInitialURL().catch(() => null));
-        if (resumedUrl && !resumedUrl.includes('medifamily://sos')) {
-          await processIncomingAuthUrl(resumedUrl);
-        }
-      })();
+      const resumedUrl = Linking.getLinkingURL();
+      if (resumedUrl && !resumedUrl.includes('medifamily://sos')) {
+        void processIncomingAuthUrl(resumedUrl);
+      }
     });
 
     return () => {
@@ -547,7 +564,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     password: string
   ): Promise<AuthActionResult> => {
     if (!isSupabaseConfigured) {
-      return { error: 'Supabase URL or key is missing in your .env file.' };
+      return {
+        error: 'Authentication service is temporarily unavailable. Please try again later.',
+      };
     }
 
     const { data, error } = await supabase.auth.signInWithPassword({
@@ -572,11 +591,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signUp = async (
     name: string,
     email: string,
-    password: string,
-    vitals?: Partial<UserProfile>
+    password: string
   ): Promise<AuthActionResult> => {
     if (!isSupabaseConfigured) {
-      return { error: 'Supabase URL or key is missing in your .env file.' };
+      return {
+        error: 'Authentication service is temporarily unavailable. Please try again later.',
+      };
     }
 
     const cleanName = name.trim();
@@ -609,7 +629,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     ) {
       return {
         error:
-          'An account with this email already exists. Please sign in instead or reset your password.',
+          'An account with this email already exists. Please sign in instead.',
         userAlreadyExists: true,
       };
     }
@@ -618,14 +638,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const initialProfile: UserProfile = {
         name: cleanName,
         email: cleanEmail,
-        phone: vitals?.phone?.trim() || '',
-        photo: vitals?.photo,
+        phone: '',
+        photo: undefined,
         remindersEnabled: true,
-        age: vitals?.age?.trim() || '',
-        height: vitals?.height?.trim() || '',
-        weight: vitals?.weight?.trim() || '',
-        bloodGroup: vitals?.bloodGroup?.trim() || '',
-        existingDiseases: vitals?.existingDiseases?.trim() || '',
+        age: '',
+        height: '',
+        weight: '',
+        bloodGroup: '',
+        existingDiseases: '',
       };
 
       await AsyncStorage.setItem(
@@ -650,7 +670,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     email: string
   ): Promise<AuthActionResult> => {
     if (!isSupabaseConfigured) {
-      return { error: 'Supabase URL or key is missing in your .env file.' };
+      return {
+        error: 'Authentication service is temporarily unavailable. Please try again later.',
+      };
     }
 
     const cleanEmail = email.trim();
@@ -675,48 +697,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return { error: null };
   };
 
-  const verifySignupOtp = async (
-    email: string,
-    token: string
+  const signInWithGoogle = async (
+    originScreen: 'signin' | 'signup' = 'signin'
   ): Promise<AuthActionResult> => {
     if (!isSupabaseConfigured) {
-      return { error: 'Supabase URL or key is missing in your .env file.' };
+      return {
+        error: 'Authentication service is temporarily unavailable. Please try again later.',
+      };
     }
 
-    const cleanEmail = email.trim();
-    const cleanToken = token.replace(/\s+/g, '').trim();
-    if (!cleanEmail) {
-      return { error: 'Enter your email address first.' };
-    }
-    if (cleanToken.length < 6) {
-      return { error: 'Enter the 6-digit verification code from your email.' };
-    }
-
-    const { error } = await supabase.auth.verifyOtp({
-      email: cleanEmail,
-      token: cleanToken,
-      type: 'signup',
-    });
-
-    if (error) {
-      return formatSupabaseAuthError(error);
-    }
-
-    pendingResetMemoryRef.current = false;
-    await clearPendingPasswordReset();
-    await supabase.auth.signOut().catch(() => {});
-    await hydrateSessionUser(null);
-    setEmailConfirmationNotice({ confirmed: true });
-    return { error: null };
-  };
-
-  const signInWithGoogle = async (): Promise<AuthActionResult> => {
-    if (!isSupabaseConfigured) {
-      return { error: 'Supabase URL or key is missing in your .env file.' };
-    }
-
+    oauthInProgressRef.current = true;
     try {
-      const redirectTo = Linking.createURL('/');
+      pendingResetMemoryRef.current = false;
+      await clearPendingPasswordReset();
+      const redirectTo = Linking.createURL(originScreen, {
+        queryParams: { oauth: '1' },
+      });
 
       const { data, error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
@@ -745,8 +741,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       const { session, error: sessionErr } = await createSessionFromUrl(
-        res.url
+        res.url,
+        { oauthInProgress: true }
       );
+      Linking.clearInitialURL();
       if (sessionErr) {
         return { error: sessionErr };
       }
@@ -760,6 +758,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return {
         error: e instanceof Error ? e.message : 'Google sign-in failed.',
       };
+    } finally {
+      oauthInProgressRef.current = false;
     }
   };
 
@@ -767,7 +767,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     email: string
   ): Promise<AuthActionResult> => {
     if (!isSupabaseConfigured) {
-      return { error: 'Supabase URL or key is missing in your .env file.' };
+      return {
+        error: 'Authentication service is temporarily unavailable. Please try again later.',
+      };
     }
 
     setEmailConfirmationNotice(null);
@@ -784,65 +786,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return { error: null };
   };
 
-  const verifyRecoveryOtpAndUpdatePassword = async (
-    email: string,
-    token: string,
-    newPassword: string
-  ): Promise<AuthActionResult> => {
-    if (!isSupabaseConfigured) {
-      return { error: 'Supabase URL or key is missing in your .env file.' };
-    }
-
-    const cleanEmail = email.trim();
-    const cleanToken = token.replace(/\s+/g, '').trim();
-    if (!cleanEmail) {
-      return { error: 'Enter your registered email address.' };
-    }
-    if (cleanToken.length < 6) {
-      return { error: 'Enter the 6-digit verification code from your email.' };
-    }
-
-    const { error: verifyError } = await supabase.auth.verifyOtp({
-      email: cleanEmail,
-      token: cleanToken,
-      type: 'recovery',
-    });
-
-    if (verifyError) {
-      return formatSupabaseAuthError(verifyError);
-    }
-
-    const { error: updateError } = await supabase.auth.updateUser({
-      password: newPassword,
-    });
-
-    if (updateError) {
-      return formatSupabaseAuthError(updateError);
-    }
-
-    pendingResetMemoryRef.current = false;
-    await clearPendingPasswordReset();
-    pendingRecoveryRef.current = false;
-    setIsPasswordRecovery(false);
-    setRecoveryLinkError(null);
-    Linking.clearInitialURL();
-    await supabase.auth.signOut().catch(() => {});
-    await hydrateSessionUser(null);
-    return { error: null };
-  };
-
   const updatePassword = async (
     newPassword: string
   ): Promise<AuthActionResult> => {
     if (!isSupabaseConfigured) {
-      return { error: 'Supabase URL or key is missing in your .env file.' };
+      return {
+        error: 'Authentication service is temporarily unavailable. Please try again later.',
+      };
     }
 
     const { data: sessionData } = await supabase.auth.getSession();
     if (!sessionData.session) {
       return {
         error:
-          'Your reset link has expired or is missing an active session. Please request a new reset link on Forgot Password.',
+          'Your reset link has expired or is missing an active session. Please request a new reset link.',
       };
     }
 
@@ -860,7 +817,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setIsPasswordRecovery(false);
     setRecoveryLinkError(null);
     Linking.clearInitialURL();
-    await supabase.auth.signOut();
+    await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
     return { error: null };
   };
 
@@ -875,20 +832,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(DEFAULT_USER);
     setIsAuthenticated(false);
     if (isSupabaseConfigured) {
-      await supabase.auth.signOut();
+      await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
     }
   };
 
   const signOut = async () => {
+    pendingResetMemoryRef.current = false;
     pendingRecoveryRef.current = false;
+    Linking.clearInitialURL();
+    await clearPendingPasswordReset();
+    if (isSupabaseConfigured) {
+      await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+    }
     setIsPasswordRecovery(false);
+    setRecoveryLinkError(null);
+    setEmailConfirmationNotice(null);
     activeUserIdRef.current = null;
+    setUserId(null);
     setUser(DEFAULT_USER);
     setIsAuthenticated(false);
     setIsNewUser(false);
-    if (isSupabaseConfigured) {
-      await supabase.auth.signOut();
-    }
   };
 
   const updateProfile = async (profileData: Partial<UserProfile>) => {
@@ -948,6 +911,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     <AuthContext.Provider
       value={{
         user,
+        userId,
         isAuthenticated,
         isNewUser,
         isLoading,
@@ -960,10 +924,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         signIn,
         signUp,
         resendConfirmationEmail,
-        verifySignupOtp,
         signInWithGoogle,
         sendPasswordReset,
-        verifyRecoveryOtpAndUpdatePassword,
         updatePassword,
         cancelPasswordRecovery,
         signOut,

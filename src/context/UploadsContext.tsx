@@ -8,6 +8,7 @@ import React, {
 } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Attachment, SavedUpload } from '@/types';
+import { useAuth } from '@/context/AuthContext';
 import {
   deletePersistedFile,
   persistAttachmentFile,
@@ -43,26 +44,45 @@ const UploadsContext = createContext<UploadsContextType>({
 });
 
 export function UploadsProvider({ children }: { children: ReactNode }) {
+  const { userId } = useAuth();
   const [uploads, setUploads] = useState<SavedUpload[]>([]);
   const [isLoadingUploads, setIsLoadingUploads] = useState(true);
   const [queuedChatAttachment, setQueuedChatAttachment] =
     useState<Attachment | null>(null);
+  const storageKey = userId ? `${UPLOADS_STORAGE_KEY}_${userId}` : null;
 
   useEffect(() => {
+    let active = true;
     async function loadSavedUploads() {
+      if (!storageKey) {
+        if (active) {
+          setUploads([]);
+          setQueuedChatAttachment(null);
+          setIsLoadingUploads(false);
+        }
+        return;
+      }
+
+      setIsLoadingUploads(true);
       try {
-        const stored = await AsyncStorage.getItem(UPLOADS_STORAGE_KEY);
-        if (stored) {
-          setUploads(JSON.parse(stored));
+        const stored = await AsyncStorage.getItem(storageKey);
+        if (active) {
+          setUploads(stored ? JSON.parse(stored) : []);
+          setQueuedChatAttachment(null);
         }
       } catch (e) {
         console.error('Failed to load saved uploads', e);
       } finally {
-        setIsLoadingUploads(false);
+        if (active) {
+          setIsLoadingUploads(false);
+        }
       }
     }
     loadSavedUploads();
-  }, []);
+    return () => {
+      active = false;
+    };
+  }, [storageKey]);
 
   const saveUpload = useCallback(
     async (
@@ -92,12 +112,14 @@ export function UploadsProvider({ children }: { children: ReactNode }) {
 
       setUploads(prev => {
         const next = [newUpload, ...prev];
-        AsyncStorage.setItem(UPLOADS_STORAGE_KEY, JSON.stringify(next));
+        if (storageKey) {
+          AsyncStorage.setItem(storageKey, JSON.stringify(next));
+        }
         return next;
       });
       return newUpload;
     },
-    [uploads]
+    [storageKey, uploads]
   );
 
   const deleteUpload = useCallback(
@@ -108,11 +130,13 @@ export function UploadsProvider({ children }: { children: ReactNode }) {
       }
       setUploads(prev => {
         const next = prev.filter(item => item.id !== id);
-        AsyncStorage.setItem(UPLOADS_STORAGE_KEY, JSON.stringify(next));
+        if (storageKey) {
+          AsyncStorage.setItem(storageKey, JSON.stringify(next));
+        }
         return next;
       });
     },
-    [uploads]
+    [storageKey, uploads]
   );
 
   const queueUploadForChat = useCallback((upload: SavedUpload) => {

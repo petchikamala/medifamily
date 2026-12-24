@@ -1,11 +1,11 @@
 import { AuthHeader } from '@/components/auth/AuthHeader';
 import { AuthStatusBanner } from '@/components/auth/AuthStatusBanner';
-import { LockIcon, MailIcon } from '@/components/common/SvgIcons';
+import { LockIcon } from '@/components/common/SvgIcons';
 import { useToast } from '@/components/common/Toast';
 import { Colors, Fonts, Radii, Shadows } from '@/constants/theme';
 import { useAuth } from '@/context/AuthContext';
 import { useAuthKeyboardScroll } from '@/hooks/useAuthKeyboardScroll';
-import { validateEmail, validatePassword } from '@/utils/authValidation';
+import { validatePassword } from '@/utils/authValidation';
 import * as Linking from 'expo-linking';
 import { router, useLocalSearchParams } from 'expo-router';
 import React, { useEffect, useRef, useState } from 'react';
@@ -21,13 +21,12 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-type ResetField = 'email' | 'otp' | 'newPassword' | 'confirmPassword';
+type ResetField = 'newPassword' | 'confirmPassword';
 
 export default function ResetPasswordScreen() {
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
   const params = useLocalSearchParams<{
-    sentEmail?: string;
     code?: string;
     token_hash?: string;
     access_token?: string;
@@ -42,8 +41,6 @@ export default function ResetPasswordScreen() {
     recoveryLinkError,
     clearRecoveryLinkError,
     ensureRecoverySessionFromParams,
-    sendPasswordReset,
-    verifyRecoveryOtpAndUpdatePassword,
     updatePassword,
     cancelPasswordRecovery,
   } = useAuth();
@@ -54,32 +51,14 @@ export default function ResetPasswordScreen() {
     null
   );
 
-  const initialEmail = (
-    (typeof params.sentEmail === 'string' ? params.sentEmail : '') ||
-    user.email ||
-    ''
-  ).trim();
-
-  const [targetEmail, setTargetEmail] = useState(initialEmail);
-  const [otpCode, setOtpCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showNew, setShowNew] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isResending, setIsResending] = useState(false);
-  const [resendCooldown, setResendCooldown] = useState(0);
   const [isVerifyingLink, setIsVerifyingLink] = useState(true);
   const [hasRecoverySession, setHasRecoverySession] = useState(false);
-
-  useEffect(() => {
-    if (resendCooldown <= 0) return;
-    const timer = setInterval(() => {
-      setResendCooldown(prev => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [resendCooldown]);
 
   useEffect(() => {
     let active = true;
@@ -146,10 +125,8 @@ export default function ResetPasswordScreen() {
     handleFieldFocus,
   } = useAuthKeyboardScroll<ResetField>(
     {
-      email: { y: 0, height: 74 },
-      otp: { y: 80, height: 74 },
-      newPassword: { y: 160, height: 96 },
-      confirmPassword: { y: 268, height: 78 },
+      newPassword: { y: 0, height: 96 },
+      confirmPassword: { y: 108, height: 78 },
     },
     {
       insetTop: insets.top,
@@ -169,50 +146,14 @@ export default function ResetPasswordScreen() {
 
   const strength = calculateStrength(newPassword);
 
-  const verifiedEmail = (targetEmail || user.email || '').trim();
-
-  const handleResendCode = async () => {
-    const emailErr = validateEmail(verifiedEmail);
-    if (emailErr) {
-      setErrorMsg(emailErr);
-      showToast(emailErr);
-      return;
-    }
-    if (isResending || resendCooldown > 0) return;
-
-    setIsResending(true);
-    clearRecoveryLinkError();
-    setErrorMsg('');
-    const res = await sendPasswordReset(verifiedEmail);
-    setIsResending(false);
-
-    if (res.error) {
-      setErrorMsg(res.error);
-      showToast(res.error);
-      return;
-    }
-
-    setResendCooldown(60);
-    showToast(`Fresh 6-digit code sent to ${verifiedEmail}!`);
+  const handleRequestNewReset = async () => {
+    Keyboard.dismiss();
+    await cancelPasswordRecovery();
+    router.replace('/(auth)/forgot' as any);
   };
 
   const handleReset = async () => {
     if (isSubmitting || isVerifyingLink) return;
-
-    if (!hasRecoverySession) {
-      const emailErr = validateEmail(verifiedEmail);
-      if (emailErr) {
-        setErrorMsg(emailErr);
-        showToast(emailErr);
-        return;
-      }
-      if (otpCode.trim().length < 6) {
-        const msg = 'Enter the 6-digit verification code sent to your email.';
-        setErrorMsg(msg);
-        showToast(msg);
-        return;
-      }
-    }
 
     const passwordErr = validatePassword(newPassword);
     if (passwordErr) {
@@ -237,13 +178,7 @@ export default function ResetPasswordScreen() {
     clearRecoveryLinkError();
     setErrorMsg('');
     setIsSubmitting(true);
-    const { error } = hasRecoverySession
-      ? await updatePassword(newPassword)
-      : await verifyRecoveryOtpAndUpdatePassword(
-          verifiedEmail,
-          otpCode,
-          newPassword
-        );
+    const { error } = await updatePassword(newPassword);
     setIsSubmitting(false);
 
     if (error) {
@@ -255,8 +190,8 @@ export default function ResetPasswordScreen() {
     showToast('Password updated! Please sign in with your new password.');
     router.replace({
       pathname: '/(auth)/signin',
-      params: verifiedEmail
-        ? { pendingEmail: verifiedEmail, passwordReset: '1' }
+      params: user.email
+        ? { pendingEmail: user.email, passwordReset: '1' }
         : { passwordReset: '1' },
     } as any);
   };
@@ -267,13 +202,9 @@ export default function ResetPasswordScreen() {
     router.replace('/(auth)/signin' as any);
   };
 
-  const heroSubtitle = hasRecoverySession
-    ? verifiedEmail
-      ? `Reset link verified for ${verifiedEmail}. Choose a password you haven’t used before.`
-      : 'Choose a strong password you haven’t used before.'
-    : verifiedEmail
-      ? `Enter the 6-digit code sent to ${verifiedEmail} and choose your new password.`
-      : 'Enter the 6-digit verification code from your email and choose your new password.';
+  const heroSubtitle = user.email
+    ? `Resetting password for ${user.email}. Choose a strong password you haven’t used before.`
+    : 'Choose a strong password you haven’t used before.';
 
   return (
     <View style={styles.screen} onLayout={handleRootLayout}>
@@ -304,93 +235,6 @@ export default function ResetPasswordScreen() {
             { paddingBottom: sheetBottomPadding },
           ]}>
           <View style={styles.sheetInner}>
-            {!hasRecoverySession && !params.sentEmail && (
-              <View
-                onLayout={registerFieldLayout('email')}
-                style={[
-                  styles.fieldGroup,
-                  isSmallScreen && styles.fieldGroupCompact,
-                ]}>
-                <Text style={styles.fieldLabel}>Registered Email</Text>
-                <View
-                  style={[
-                    styles.inputBox,
-                    isSmallScreen && styles.inputBoxCompact,
-                  ]}>
-                  <MailIcon size={17} color={Colors.ink400} />
-                  <TextInput
-                    style={styles.textInput}
-                    placeholder="name@example.com"
-                    placeholderTextColor={Colors.ink400}
-                    keyboardType="email-address"
-                    autoCapitalize="none"
-                    autoComplete="email"
-                    returnKeyType="next"
-                    value={targetEmail}
-                    onFocus={() => handleFieldFocus('email', 32)}
-                    onChangeText={t => {
-                      setTargetEmail(t);
-                      if (errorMsg) setErrorMsg('');
-                    }}
-                  />
-                </View>
-              </View>
-            )}
-
-            {!hasRecoverySession && (
-              <View
-                onLayout={registerFieldLayout('otp')}
-                style={[
-                  styles.fieldGroup,
-                  isSmallScreen && styles.fieldGroupCompact,
-                ]}>
-                <View style={styles.otpHeaderRow}>
-                  <Text style={styles.fieldLabel}>
-                    6-digit verification code
-                  </Text>
-                  <TouchableOpacity
-                    onPress={handleResendCode}
-                    disabled={isResending || resendCooldown > 0}>
-                    <Text
-                      style={[
-                        styles.toggleText,
-                        (isResending || resendCooldown > 0) && {
-                          opacity: 0.5,
-                        },
-                      ]}>
-                      {isResending
-                        ? 'Sending...'
-                        : resendCooldown > 0
-                          ? `Resend (${resendCooldown}s)`
-                          : 'Resend code'}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-                <View
-                  style={[
-                    styles.inputBox,
-                    isSmallScreen && styles.inputBoxCompact,
-                  ]}>
-                  <LockIcon size={17} color={Colors.ink400} />
-                  <TextInput
-                    style={styles.textInput}
-                    placeholder="Enter 6-digit code from email"
-                    placeholderTextColor={Colors.ink400}
-                    keyboardType="number-pad"
-                    maxLength={8}
-                    returnKeyType="next"
-                    value={otpCode}
-                    onFocus={() => handleFieldFocus('otp', 36)}
-                    onSubmitEditing={() => newPasswordInputRef.current?.focus()}
-                    onChangeText={t => {
-                      setOtpCode(t.replace(/[^0-9]/g, ''));
-                      if (errorMsg) setErrorMsg('');
-                    }}
-                  />
-                </View>
-              </View>
-            )}
-
             {/* New Password */}
             <View
               onLayout={registerFieldLayout('newPassword')}
@@ -501,7 +345,10 @@ export default function ResetPasswordScreen() {
               </View>
             </View>
 
-            {Boolean(errorMsg || (!hasRecoverySession && recoveryLinkError)) && (
+            {Boolean(
+              errorMsg ||
+                (!isVerifyingLink && (!hasRecoverySession || recoveryLinkError))
+            ) && (
               <AuthStatusBanner
                 tone={
                   !errorMsg &&
@@ -511,13 +358,20 @@ export default function ResetPasswordScreen() {
                     : 'error'
                 }
                 title={
-                  !errorMsg && recoveryLinkError
-                    ? 'Link Already Used by Preview'
+                  !errorMsg && !hasRecoverySession
+                    ? 'Reset Link Expired or Invalid'
                     : 'Password Update Issue'
                 }
                 message={
                   errorMsg ||
-                  'Your email app pre-opened the one-time link. Enter the 6-digit code from the email above — or tap Resend code.'
+                  recoveryLinkError ||
+                  'Your reset link has expired or is missing an active session. Please request a new reset link.'
+                }
+                actionLabel={
+                  !hasRecoverySession ? 'Request new reset link' : undefined
+                }
+                onAction={
+                  !hasRecoverySession ? handleRequestNewReset : undefined
                 }
               />
             )}
@@ -599,12 +453,6 @@ const styles = StyleSheet.create({
     fontFamily: Fonts.sansSemiBold,
     fontSize: 12.5,
     color: Colors.ink800,
-    marginBottom: 5,
-  },
-  otpHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
     marginBottom: 5,
   },
   inputBox: {

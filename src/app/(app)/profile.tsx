@@ -93,6 +93,7 @@ function ProfileScreenContent({
     initialUser.existingDiseases || ''
   );
   const [showVitalsErrors, setShowVitalsErrors] = useState(false);
+  const [isSigningOut, setIsSigningOut] = useState(false);
 
   const handleSaveChanges = async () => {
     if (!name.trim()) {
@@ -347,9 +348,14 @@ function ProfileScreenContent({
   */
 
   const handleSignOut = async () => {
-    await signOut();
-    showToast('Signed out of Medi Family');
-    router.replace('/(auth)/signin' as any);
+    if (isSigningOut) return;
+    setIsSigningOut(true);
+    try {
+      await signOut();
+      showToast('Signed out of Medi Family');
+    } finally {
+      setIsSigningOut(false);
+    }
   };
 
   return (
@@ -628,10 +634,13 @@ function ProfileScreenContent({
 
           {/* Sign Out Button */}
           <TouchableOpacity
-            style={styles.signOutButton}
+            style={[styles.signOutButton, isSigningOut && { opacity: 0.65 }]}
             onPress={handleSignOut}
+            disabled={isSigningOut}
             activeOpacity={0.8}>
-            <Text style={styles.signOutButtonText}>Sign Out of Medi Family</Text>
+            <Text style={styles.signOutButtonText}>
+              {isSigningOut ? 'Signing out...' : 'Sign Out of Medi Family'}
+            </Text>
           </TouchableOpacity>
         </ScrollView>
       ) : (

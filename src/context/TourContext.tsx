@@ -87,7 +87,7 @@ const TourContext = createContext<TourContextType>({
 });
 
 export function TourProvider({ children }: { children: ReactNode }) {
-  const { completeTour } = useAuth();
+  const { completeTour, isAuthenticated } = useAuth();
   const [tourActive, setTourActive] = useState(false);
   const [stepIndex, setStepIndex] = useState(0);
   const [measureVersion, setMeasureVersion] = useState(0);
@@ -139,8 +139,8 @@ export function TourProvider({ children }: { children: ReactNode }) {
   return (
     <TourContext.Provider
       value={{
-        tourActive,
-        stepIndex,
+        tourActive: isAuthenticated && tourActive,
+        stepIndex: isAuthenticated ? stepIndex : 0,
         currentStep,
         totalSteps: TOUR_STEPS.length,
         measureVersion,

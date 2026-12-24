@@ -25,7 +25,7 @@ import { ToastProvider } from '@/components/common/Toast';
 import { IncomingSosOverlay } from '@/components/sos/IncomingSosOverlay';
 import { SosSheetModal } from '@/components/sos/SosSheetModal';
 import { AppTourOverlay } from '@/components/tour/AppTourOverlay';
-import { AuthProvider, useAuth } from '@/context/AuthContext';
+import { AuthProvider, EmailConfirmationNotice, useAuth } from '@/context/AuthContext';
 import { HealthChatProvider } from '@/context/HealthChatContext';
 import { SosProvider } from '@/context/SosContext';
 import { MeasurableViewRef, TourProvider } from '@/context/TourContext';
@@ -43,10 +43,11 @@ function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
   const segments = useSegments();
   const router = useRouter();
   const tourRootRef = useRef<MeasurableViewRef>(null);
+  const routedConfirmationRef = useRef<EmailConfirmationNotice | null>(null);
 
   useEffect(() => {
     if (!fontsReady) return;
-    SplashScreen.hideAsync().catch(() => {});
+    SplashScreen.hideAsync().catch(() => { });
   }, [fontsReady]);
 
   useEffect(() => {
@@ -64,7 +65,13 @@ function RootNavigator({ fontsReady }: { fontsReady: boolean }) {
       return;
     }
 
-    if (emailConfirmationNotice && !isAuthenticated) {
+    if (!emailConfirmationNotice) {
+      routedConfirmationRef.current = null;
+    } else if (
+      !isAuthenticated &&
+      routedConfirmationRef.current !== emailConfirmationNotice
+    ) {
+      routedConfirmationRef.current = emailConfirmationNotice;
       if (!onSignInScreen) {
         router.replace('/(auth)/signin' as any);
       }

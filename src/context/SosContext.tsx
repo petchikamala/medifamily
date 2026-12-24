@@ -115,7 +115,7 @@ const SosContext = createContext<SosContextType>({
 });
 
 export function SosProvider({ children }: { children: ReactNode }) {
-  const { user, isAuthenticated, isLoading } = useAuth();
+  const { user, userId, isAuthenticated, isLoading } = useAuth();
   const { members } = useHealthChat();
   const [expoPushToken, setExpoPushToken] = useState<string | null>(null);
   const [sosLogs, setSosLogs] = useState<SosAlertEvent[]>([]);
@@ -129,48 +129,71 @@ export function SosProvider({ children }: { children: ReactNode }) {
   >(null);
   const [sosWebhookUrl, setSosWebhookUrl] = useState('');
 
-  const persistLogs = useCallback(async (nextLogs: SosAlertEvent[]) => {
-    setSosLogs(nextLogs);
-    await AsyncStorage.setItem(SOS_LOGS_KEY, JSON.stringify(nextLogs));
-  }, []);
+  const logsKey = userId ? `${SOS_LOGS_KEY}_${userId}` : null;
+  const webhookKey = userId ? `${SOS_WEBHOOK_KEY}_${userId}` : null;
+
+  const persistLogs = useCallback(
+    async (nextLogs: SosAlertEvent[]) => {
+      setSosLogs(nextLogs);
+      if (logsKey) {
+        await AsyncStorage.setItem(logsKey, JSON.stringify(nextLogs));
+      }
+    },
+    [logsKey]
+  );
 
   const appendLog = useCallback(
     async (event: SosAlertEvent) => {
       setSosLogs(prev => {
         if (prev.some(item => item.id === event.id)) return prev;
         const next = [event, ...prev].slice(0, 30);
-        AsyncStorage.setItem(SOS_LOGS_KEY, JSON.stringify(next));
+        if (logsKey) {
+          AsyncStorage.setItem(logsKey, JSON.stringify(next));
+        }
         return next;
       });
     },
-    []
+    [logsKey]
   );
 
   useEffect(() => {
+    let active = true;
     async function initSosState() {
+      if (!logsKey || !webhookKey) {
+        if (active) {
+          setSosLogs([]);
+          setSosWebhookUrl('');
+          setActiveIncomingAlert(null);
+          setActiveOutgoingAlert(null);
+          setSosSheetVisible(false);
+          setPreselectedMemberIndex(null);
+        }
+        return;
+      }
+
       try {
         const [storedLogs, storedWebhook] = await Promise.all([
-          AsyncStorage.getItem(SOS_LOGS_KEY),
-          AsyncStorage.getItem(SOS_WEBHOOK_KEY),
+          AsyncStorage.getItem(logsKey),
+          AsyncStorage.getItem(webhookKey),
         ]);
-        if (storedLogs) {
-          setSosLogs(JSON.parse(storedLogs));
-        }
-        if (storedWebhook) {
-          setSosWebhookUrl(storedWebhook);
-        }
+        if (!active) return;
+        setSosLogs(storedLogs ? JSON.parse(storedLogs) : []);
+        setSosWebhookUrl(storedWebhook || '');
       } catch (e) {
         console.error('Failed to load SOS state', e);
       }
 
       const token = await registerForSosNotificationsAsync();
-      if (token) {
+      if (active && token) {
         setExpoPushToken(token);
       }
     }
 
     initSosState();
-  }, []);
+    return () => {
+      active = false;
+    };
+  }, [logsKey, webhookKey]);
 
   useEffect(() => {
     if (Platform.OS === 'web') return;
@@ -300,11 +323,16 @@ export function SosProvider({ children }: { children: ReactNode }) {
     setPreselectedMemberIndex(null);
   }, []);
 
-  const updateSosWebhookUrl = useCallback(async (url: string) => {
-    const clean = url.trim();
-    setSosWebhookUrl(clean);
-    await AsyncStorage.setItem(SOS_WEBHOOK_KEY, clean);
-  }, []);
+  const updateSosWebhookUrl = useCallback(
+    async (url: string) => {
+      const clean = url.trim();
+      setSosWebhookUrl(clean);
+      if (webhookKey) {
+        await AsyncStorage.setItem(webhookKey, clean);
+      }
+    },
+    [webhookKey]
+  );
 
   const triggerOutgoingSos = useCallback(
     async (options: TriggerOutgoingSosOptions): Promise<SosAlertEvent> => {
@@ -501,9 +529,9 @@ export function SosProvider({ children }: { children: ReactNode }) {
       value={{
         expoPushToken,
         sosLogs,
-        activeIncomingAlert,
-        activeOutgoingAlert,
-        sosSheetVisible,
+        activeIncomingAlert: isAuthenticated ? activeIncomingAlert : null,
+        activeOutgoingAlert: isAuthenticated ? activeOutgoingAlert : null,
+        sosSheetVisible: isAuthenticated && sosSheetVisible,
         preselectedMemberIndex,
         sosWebhookUrl,
         openSosSheet,
